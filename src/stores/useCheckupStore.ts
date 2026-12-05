@@ -38,6 +38,7 @@ export interface VitalsData {
   pulse_bpm?: number;
   heart_rate_bpm?: number;
   spo2_percent?: number;
+  glucose_mgdl?: number;
   fpg_mgdl?: number;
   rpg_mgdl?: number;
 }
@@ -105,30 +106,31 @@ export const useCheckupStore = create<CheckupSessionState>()(
         return {
           session_id: sessionId,
           kiosk_id: kioskId,
-          // vitals: {
-          //   height_cm: vitals.height_cm ?? null,
-          //   weight_kg: vitals.weight_kg ?? null,
-          //   systolic_mmhg: vitals.systolic_mmhg ?? null,
-          //   diastolic_mmhg: vitals.diastolic_mmhg ?? null,
-          //   pulse_bpm: vitals.pulse_bpm ?? null,
-          //   heart_rate_bpm: vitals.heart_rate_bpm ?? null,
-          //   spo2_percent: vitals.spo2_percent ?? null,
-          //   fpg_mgdl: vitals.fpg_mgdl ?? null,
-          //   rpg_mgdl: vitals.rpg_mgdl ?? null,
-          // },
           vitals: {
-            height_cm: 165,
-            weight_kg: 58.5,
-            systolic_mmhg: 118,
-            diastolic_mmhg: 76,
-            pulse_bpm: 72,
-            heart_rate_bpm: 72,
-            spo2_percent: 98.5,
-            fpg_mgdl: 88,
-            rpg_mgdl: null,
+            height_cm: vitals.height_cm ?? null,
+            weight_kg: vitals.weight_kg ?? null,
+            systolic_mmhg: vitals.systolic_mmhg ?? null,
+            diastolic_mmhg: vitals.diastolic_mmhg ?? null,
+            pulse_bpm: vitals.pulse_bpm ?? null,
+            heart_rate_bpm: vitals.heart_rate_bpm ?? null,
+            spo2_percent: vitals.spo2_percent ?? null,
+            glucose_mgdl: vitals.glucose_mgdl ?? vitals.rpg_mgdl ?? vitals.fpg_mgdl ?? null,
+            fpg_mgdl: vitals.fpg_mgdl ?? null,
+            rpg_mgdl: vitals.rpg_mgdl ?? null,
           },
+          // vitals: {
+          //   height_cm: 165,
+          //   weight_kg: 58.5,
+          //   systolic_mmhg: 118,
+          //   diastolic_mmhg: 76,
+          //   pulse_bpm: 72,
+          //   heart_rate_bpm: 72,
+          //   spo2_percent: 98.5,
+          //   fpg_mgdl: 88,
+          //   rpg_mgdl: null,
+          // },
           questionnaire: {
-            age: questionnaire.age ?? 25,
+            age: questionnaire.age,
             gender: questionnaire.gender ?? "male",
             waist_circumference_cm:
               questionnaire.waist_circumference_cm ?? null,

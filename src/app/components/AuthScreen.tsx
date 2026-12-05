@@ -115,11 +115,33 @@ export function AuthScreen() {
     const ws = new WebSocket(wsUrl);
     socketRef.current = ws;
 
+    // 1. Set 5-Minute Timeout (300,000 ms)
+    const TIMEOUT_MS = 5 * 60 * 1000;
+    const timeoutId = setTimeout(() => {
+      console.warn(
+        "[WS] Connection timed out after 5 minutes. Closing socket.",
+      );
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.close();
+      }
+      // Optional: Add logic here to update UI (e.g., setSessionExpired(true))
+    }, TIMEOUT_MS);
+
+    // 2. Debugging Lifecycle Events
+    ws.onopen = () => console.log(`[WS] Connected to ${wsUrl}`);
+    ws.onerror = (error) => console.error("[WS] Error encountered:", error);
+    ws.onclose = (event) =>
+      console.log(`[WS] Connection closed. Code: ${event.code}`);
+
     ws.onmessage = (event) => {
       try {
         const payload = JSON.parse(event.data);
+        console.log("[WS] Payload received:", payload); // Debug payload
 
         if (payload.event === "AUTHENTICATED" && payload.user) {
+          // Clear the 5-minute timeout on successful authentication
+          clearTimeout(timeoutId);
+
           if (payload.token) {
             sessionStorage.setItem("access_token", payload.token);
             localStorage.setItem("access_token", payload.token);
@@ -154,11 +176,26 @@ export function AuthScreen() {
           setPairedSuccess(true);
 
           setTimeout(() => {
+            // Close the WebSocket before navigating away if it's no longer needed
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.close();
+            }
             navigate("/questions/personal");
           }, 1800);
         }
       } catch (e) {
-        console.error("Error parsing WS message:", e);
+        console.error("[WS] Error parsing WS message:", e);
+      }
+    };
+
+    // 3. Return a cleanup function (Best practice if using inside useEffect)
+    return () => {
+      clearTimeout(timeoutId);
+      if (
+        ws.readyState === WebSocket.OPEN ||
+        ws.readyState === WebSocket.CONNECTING
+      ) {
+        ws.close();
       }
     };
   };

@@ -1,259 +1,750 @@
-import { useState } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useNavigate } from "react-router";
+import {
+  ArrowLeft,
+  ArrowRight,
+  Play,
+  Square,
+  SkipForward,
+  Bug,
+  X,
+  RotateCcw,
+  CheckCircle2,
+} from "lucide-react";
 import { motion } from "motion/react";
-import { ArrowRight, CheckCircle2, Delete, HeartPulse, Play, SkipForward, Square } from "lucide-react";
-import { BP_LIMITS, stationCall } from "../../../services/stationApi";
+import { SCANS, stationCall } from "../../../services/stationApi";
 import { useCheckupStore } from "../../stores/useCheckupStore";
 import { useStation } from "../hooks/useStation";
-import { MeasureShell } from "./measure/MeasureShell";
 
-type Field = keyof typeof BP_LIMITS;
+const GLUCOSE_DURATION_SEC = 30;
 
-const FIELDS: { key: Field; km: string; en: string; unit: string; normal: string }[] = [
-  { key: "systolic", km: "សម្ពាធលើ", en: "SYS / Systolic", unit: "mmHg", normal: "90 - 200" },
-  { key: "diastolic", km: "សម្ពាធក្រោម", en: "DIA / Diastolic", unit: "mmHg", normal: "60 - 150" },
-  { key: "pulse", km: "ចង្វាក់បេះដូង", en: "PUL / Pulse", unit: "/min", normal: "60 - 100" },
-];
+interface DebugEntry {
+  time: string;
+  event: string;
+  payload: unknown;
+}
 
-// Step 3 · Blood pressure (test.html step 4): press the monitor's button from here,
-// then type the three numbers shown on its screen.
 export function InstructionScreen3() {
   const navigate = useNavigate();
   const station = useStation();
+
   const vitals = useCheckupStore((s) => s.vitals);
-  const status = useCheckupStore((s) => s.stepStatus.bp);
+  const vitalsStatus = useCheckupStore((s) => s.stepStatus.vitals);
   const updateVitals = useCheckupStore((s) => s.updateVitals);
   const setStepStatus = useCheckupStore((s) => s.setStepStatus);
 
-  const [values, setValues] = useState<Record<Field, string>>({
-    systolic: vitals.systolic_mmhg ? String(vitals.systolic_mmhg) : "",
-    diastolic: vitals.diastolic_mmhg ? String(vitals.diastolic_mmhg) : "",
-    pulse: vitals.pulse_bpm ? String(vitals.pulse_bpm) : "",
+  const existingGlucose =
+    (vitals as Record<string, number | undefined>).glucose_mgdl ??
+    vitals.rpg_mgdl ??
+    vitals.fpg_mgdl;
+
+  const [hasStarted, setHasStarted] = useState(
+    Boolean(
+      vitals.spo2_percent != null ||
+      existingGlucose != null ||
+      vitalsStatus === "done" ||
+      vitalsStatus === "skipped",
+    ),
+  );
+  const [running, setRunning] = useState(false);
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const [statusMsg, setStatusMsg] = useState("");
+  const [inputError, setInputError] = useState("");
+  const [isError, setIsError] = useState(false);
+
+  const [values, setValues] = useState({
+    spo2_percent:
+      vitals.spo2_percent != null ? String(vitals.spo2_percent) : "",
+    glucose_mgdl: existingGlucose != null ? String(existingGlucose) : "",
+    rpg_mgdl: vitals.rpg_mgdl != null ? String(vitals.rpg_mgdl) : "",
+    fpg_mgdl: vitals.fpg_mgdl != null ? String(vitals.fpg_mgdl) : "",
   });
-  const [active, setActive] = useState<Field>("systolic");
-  const [bad, setBad] = useState<Set<Field>>(new Set());
-  const [inputMsg, setInputMsg] = useState("");
-  const [cuffMsg, setCuffMsg] = useState("");
 
-  const bp = station.st?.device.bp;
-  const online = Boolean(station.st?.device.online);
-  const cuffState = !station.st
-    ? "--"
-    : bp?.measuring
-      ? "កំពុងវាស់... (Measuring)"
-      : "រួចរាល់ (Ready)";
+  // Debug modal state
+  const [debugOpen, setDebugOpen] = useState(false);
+  const [lastApiResponse, setLastApiResponse] = useState<unknown>(null);
+  const [debugLogs, setDebugLogs] = useState<DebugEntry[]>([]);
 
-  const cuff = async (action: "start" | "stop") => {
-    const r = await stationCall("POST", "/api/bp/" + action);
-    setCuffMsg(r.ok ? "" : r.json?.message || r.json?.error || "Failed");
-    station.refresh();
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+
+  const appendLog = (event: string, payload: unknown) => {
+    const time = new Date().toLocaleTimeString();
+    setDebugLogs((prev) => [{ time, event, payload }, ...prev.slice(0, 29)]);
   };
 
-  // Keypad
-  const type = (d: string) =>
-    setValues((v) => (v[active].length < 3 ? { ...v, [active]: v[active] + d } : v));
-  const del = () => setValues((v) => ({ ...v, [active]: v[active].slice(0, -1) }));
-  const clear = () => setValues((v) => ({ ...v, [active]: "" }));
-
-  // Returns the typed values, or null (with the bad boxes marked) if any is missing/out of range.
-  const read = () => {
-    const out = {} as Record<Field, number>;
-    const wrong = new Set<Field>();
-    for (const [f, [lo, hi]] of Object.entries(BP_LIMITS) as [Field, number[]][]) {
-      const n = Number(values[f]);
-      if (values[f] === "" || !Number.isInteger(n) || n < lo || n > hi) wrong.add(f);
-      out[f] = n;
+  // Stream live sensor scan progress if station emits events
+  useEffect(() => {
+    if (!station.scan || !running) return;
+    const pct = Math.round((station.scan.progress || 0) * 100);
+    if (pct > 0) {
+      setElapsedSec(
+        Math.min(
+          GLUCOSE_DURATION_SEC,
+          Math.round((pct / 100) * GLUCOSE_DURATION_SEC),
+        ),
+      );
     }
-    setBad(wrong);
-    return wrong.size ? null : out;
+    if (station.scan.message) setStatusMsg(station.scan.message);
+    appendLog("station.scan", station.scan);
+  }, [station.scan, running]);
+
+  // ~30s timer once started
+  useEffect(() => {
+    if (!running) return;
+
+    const timer = setInterval(() => {
+      setElapsedSec((prev) => {
+        if (prev >= GLUCOSE_DURATION_SEC) return GLUCOSE_DURATION_SEC;
+        return prev + 1;
+      });
+    }, 1000);
+
+    return () => clearInterval(timer);
+  }, [running]);
+
+  const handleStart = async () => {
+    if (running) return;
+    setHasStarted(true);
+    setRunning(true);
+    setElapsedSec(0);
+    setInputError("");
+    setIsError(false);
+    setStatusMsg(`កំពុងអានទិន្នន័យពីសេនស័រ... (0s / ${GLUCOSE_DURATION_SEC}s)`);
+
+    const url = SCANS.vitals?.url ?? "/api/vitals/start";
+    appendLog(`POST ${url} (30s window)`, {
+      online: station.st?.device.online,
+    });
+
+    try {
+      const r = await stationCall("POST", url);
+      setLastApiResponse(r);
+      appendLog(`POST ${url} (response)`, r);
+      if (!alive.current) return;
+
+      if (r.ok && r.json?.result) {
+        const resObj = r.json.result;
+        const nextSpo2 = resObj.spo2_percent ?? resObj.spo2;
+        const nextGlucose =
+          resObj.glucose_mgdl ??
+          resObj.glucose ??
+          resObj.rpg_mgdl ??
+          resObj.fpg_mgdl;
+
+        setValues((prev) => ({
+          spo2_percent: nextSpo2 != null ? String(nextSpo2) : prev.spo2_percent,
+          glucose_mgdl:
+            nextGlucose != null ? String(nextGlucose) : prev.glucose_mgdl,
+          rpg_mgdl:
+            resObj.rpg_mgdl != null ? String(resObj.rpg_mgdl) : prev.rpg_mgdl,
+          fpg_mgdl:
+            resObj.fpg_mgdl != null ? String(resObj.fpg_mgdl) : prev.fpg_mgdl,
+        }));
+      }
+
+      if (!r.ok) {
+        setStatusMsg(
+          r.json?.message ||
+            r.json?.error ||
+            "Sensor not returning data — enter SpO2 & Glucose manually below",
+        );
+      } else {
+        setStatusMsg(
+          "Scan finished/active — verify or enter SpO2 & Glucose below",
+        );
+      }
+      station.refresh();
+    } catch (err) {
+      if (!alive.current) return;
+      setIsError(true);
+      setStatusMsg("Sensor unreachable — enter SpO2 & Glucose manually below");
+      appendLog(`POST ${url} (error)`, String(err));
+    } finally {
+      if (alive.current) setRunning(false);
+    }
   };
 
-  const saveAndNext = () => {
-    const v = read();
-    if (!v) return setInputMsg("Enter SYS 60-260, DIA 30-160, PUL 30-250 (whole numbers), or Skip");
-    if (v.systolic <= v.diastolic) return setInputMsg("SYS must be higher than DIA");
-    setInputMsg("");
-    updateVitals({ systolic_mmhg: v.systolic, diastolic_mmhg: v.diastolic, pulse_bpm: v.pulse });
-    setStepStatus("bp", "done");
-    // navigate("/instructions/review");
+  const handleStop = async () => {
+    setRunning(false);
+    appendLog("POST /api/vitals/stop", null);
+    try {
+      const r = await stationCall("POST", "/api/vitals/stop");
+      setLastApiResponse(r);
+      appendLog("POST /api/vitals/stop (response)", r);
+      station.refresh();
+    } catch (err) {
+      appendLog("POST /api/vitals/stop (error)", String(err));
+    }
+  };
+
+  const parseNumOrNull = (raw: string): number | null => {
+    const trimmed = raw.trim();
+    if (trimmed === "") return null;
+    const n = Number(trimmed);
+    return Number.isFinite(n) ? n : Number.NaN;
+  };
+
+  const validateAndBuildVitals = () => {
+    const spo2 = parseNumOrNull(values.spo2_percent);
+    const glucose = parseNumOrNull(values.glucose_mgdl);
+    // const rpg = parseNumOrNull(values.rpg_mgdl);
+    // const fpg = parseNumOrNull(values.fpg_mgdl);
+
+    if ([spo2, glucose].some((v) => v !== null && Number.isNaN(v))) {
+      setInputError("Please enter valid numeric values");
+      return null;
+    }
+
+    if (spo2 !== null && (spo2 < 50 || spo2 > 100)) {
+      setInputError("SpO2 must be between 50% and 100%");
+      return null;
+    }
+
+    if (glucose !== null && (glucose < 20 || glucose > 600)) {
+      setInputError("Glucose must be between 20 and 600 mg/dL");
+      return null;
+    }
+
+    // if (rpg !== null && (rpg < 20 || rpg > 600)) {
+    //   setInputError("RPG must be between 20 and 600 mg/dL");
+    //   return null;
+    // }
+
+    // if (fpg !== null && (fpg < 20 || fpg > 600)) {
+    //   setInputError("FPG must be between 20 and 600 mg/dL");
+    //   return null;
+    // }
+
+    setInputError("");
+
+    const effectiveGlucose = glucose ?? undefined;
+    // const effectiveGlucose = glucose ?? rpg ?? fpg ?? undefined;
+
+    return {
+      spo2_percent: spo2 ?? undefined,
+      glucose_mgdl: effectiveGlucose,
+      // rpg_mgdl: rpg ?? (glucose !== null ? glucose : undefined),
+      // fpg_mgdl: fpg ?? undefined,
+    };
+  };
+
+  const handleSaveInputs = () => {
+    const built = validateAndBuildVitals();
+    if (!built) return;
+
+    updateVitals(built as Record<string, any>);
+    setStepStatus("vitals", "done");
+    setIsError(false);
+    setStatusMsg("បានរក្សាទុក SpO2 និង Glucose — សូមចុចវិភាគ (Saved)");
+    appendLog("saveGlucoseAndSpo2", built);
+  };
+
+  const handleSkip = () => {
+    if (running) return;
+    setValues({
+      spo2_percent: "",
+      glucose_mgdl: "",
+      rpg_mgdl: "",
+      fpg_mgdl: "",
+    });
+    setInputError("");
+    setIsError(false);
+    updateVitals({
+      spo2_percent: undefined,
+      rpg_mgdl: undefined,
+      fpg_mgdl: undefined,
+      glucose_mgdl: undefined,
+    } as Record<string, any>);
+    setStepStatus("vitals", "skipped");
+    appendLog("skipStep3", null);
     navigate("/payment");
   };
 
-  const skip = () => {
-    setValues({ systolic: "", diastolic: "", pulse: "" });
-    setBad(new Set());
-    updateVitals({ systolic_mmhg: undefined, diastolic_mmhg: undefined, pulse_bpm: undefined });
-    setStepStatus("bp", "skipped");
-    // navigate("/instructions/review");
+  const handleNext = () => {
+    if (vitalsStatus !== "done" && vitalsStatus !== "skipped") {
+      const built = validateAndBuildVitals();
+      if (!built) {
+        setHasStarted(true);
+        return;
+      }
+      updateVitals(built as Record<string, any>);
+      setStepStatus("vitals", "done");
+      appendLog("saveAndAnalyze", built);
+    }
     navigate("/payment");
   };
 
-  const nextField = () => {
-    const i = FIELDS.findIndex((f) => f.key === active);
-    if (i < FIELDS.length - 1) setActive(FIELDS[i + 1].key);
-    else saveAndNext();
-  };
+  const isComplete = vitalsStatus === "done" || vitalsStatus === "skipped";
+  const progressPct = isComplete
+    ? 100
+    : Math.min(100, Math.round((elapsedSec / GLUCOSE_DURATION_SEC) * 100));
 
-  const filled = FIELDS.every((f) => values[f.key].length >= 2);
+  const footerText = isComplete
+    ? "ការអានទិន្នន័យបានបញ្ចប់ (Complete) — សូមចុចវិភាគ (Please click Analyze)"
+    : running
+      ? `កំពុងដំណើរការអានទិន្នន័យពីសេនស័រ... ${elapsedSec}s / ${GLUCOSE_DURATION_SEC}s (${progressPct}%)`
+      : statusMsg ||
+        "ចុច 'ចាប់ផ្តើម (Start 30s)' ដើម្បីចាប់ផ្តើម និងបញ្ចូល SpO2 / Glucose";
 
   return (
-    <MeasureShell
-      step={2}
-      title="៣. វាស់សម្ពាធឈាម"
-      subtitle="Step 3 — Blood pressure · put the cuff on, press Start, then type the numbers from the monitor"
-      busy={false}
-      station={station}
-      footerDone={Boolean(status)}
-      footer={
-        bp?.measuring
-          ? "កំពុងវាស់សម្ពាធឈាម... សូមអង្គុយស្ងៀម (Measuring — sit still)"
-          : status === "done"
-            ? "សម្ពាធឈាមបានរក្សាទុក (Blood pressure saved)"
-            : "បញ្ចូលតម្លៃទាំង ៣ (SYS, DIA, PUL) ពីអេក្រង់ម៉ាស៊ីន"
-      }
-      next={{ label: "បន្តទៅមុខ (Next)", onClick: saveAndNext, enabled: filled }}
-    >
-      <div className="bg-white rounded-3xl shadow-xl border border-slate-200 p-5 flex flex-col md:flex-row gap-5 max-w-5xl w-full">
-        {/* Cuff control */}
-        <div className="md:w-60 flex flex-col items-center text-center border-b md:border-b-0 md:border-r border-slate-100 pb-4 md:pb-0 md:pr-5">
-          <div className="relative flex items-center justify-center my-1">
-            {bp?.measuring && (
-              <motion.div
-                className="absolute w-28 h-28 rounded-full border-4 border-rose-200"
-                animate={{ scale: [1, 1.15, 1], opacity: [0.6, 0.2, 0.6] }}
-                transition={{ duration: 2.2, repeat: Infinity, ease: "easeInOut" }}
-              />
-            )}
-            <div className="w-20 h-20 bg-rose-50 rounded-full flex items-center justify-center shadow-inner border-2 border-rose-200 text-rose-600 relative z-10">
-              <HeartPulse size={40} />
-            </div>
-          </div>
-          <h3 className="font-['Moul'] text-base text-teal-950 mt-2 leading-relaxed">ពាក់ខ្សែវាស់</h3>
-          <p className="text-xs text-slate-500 mb-2">Put the cuff on, sit relaxed, then press Start.</p>
-          <div className="text-lg font-black text-teal-950">{cuffState}</div>
-          <p className="text-[11px] text-slate-500 min-h-[1.5em]">{station.bpMsg || ""}</p>
-          {cuffMsg && <p className="text-[11px] text-rose-600">{cuffMsg}</p>}
+    <div className="flex flex-col h-full bg-slate-50 relative font-['Noto_Sans_Khmer',sans-serif]">
+      {/* Top Navigation */}
+      <div className="absolute top-6 left-6 z-10 flex justify-between items-center w-[calc(100%-3rem)] gap-3">
+        <button
+          type="button"
+          onClick={() => navigate("/instructions/2")}
+          disabled={running}
+          className="flex items-center space-x-2 text-teal-800 bg-white/80 backdrop-blur px-4 py-2 rounded-lg shadow-sm font-bold active:scale-95 transition-transform disabled:opacity-50"
+        >
+          <ArrowLeft size={24} />
+          <span>ត្រឡប់ក្រោយ</span>
+        </button>
 
-          <button
-            onClick={() => cuff("start")}
-            disabled={!online || Boolean(bp?.measuring)}
-            className="mt-2 w-full py-3 bg-rose-600 hover:bg-rose-700 active:scale-95 text-white font-bold rounded-2xl shadow-lg shadow-rose-600/25 flex items-center justify-center gap-2 transition-all disabled:opacity-40"
-          >
-            <Play size={18} className="fill-white" />
-            <span>ចាប់ផ្តើម (Start)</span>
-          </button>
-          <button
-            onClick={() => cuff("stop")}
-            disabled={!bp?.measuring}
-            className="mt-2 w-full py-2.5 bg-white border border-rose-300 text-rose-700 font-bold rounded-2xl flex items-center justify-center gap-2 active:scale-95 disabled:opacity-40"
-          >
-            <Square size={16} />
-            <span>Stop (deflate)</span>
-          </button>
-          {!online && station.st && <p className="text-[11px] text-rose-600 mt-2">ឧបករណ៍មិនទាន់ភ្ជាប់ — សូមចុច START លើម៉ាស៊ីនផ្ទាល់ (Press START on the monitor itself)</p>}
+        {/* Step Indicator */}
+        <div className="flex items-center space-x-2 bg-white/80 backdrop-blur px-4 py-2 rounded-lg shadow-sm">
+          <span className="w-8 h-8 bg-teal-200 text-teal-700 rounded-full flex items-center justify-center font-bold text-sm">
+            ✓
+          </span>
+          <div className="w-8 h-1 bg-teal-200 rounded" />
+          <span className="w-8 h-8 bg-teal-200 text-teal-700 rounded-full flex items-center justify-center font-bold text-sm">
+            ✓
+          </span>
+          <div className="w-8 h-1 bg-teal-200 rounded" />
+          <span className="w-8 h-8 bg-teal-600 text-white rounded-full flex items-center justify-center font-bold text-sm">
+            ៣
+          </span>
         </div>
 
-        {/* Typed readings */}
-        <div className="flex-1 flex flex-col">
-          <p className="text-xs text-slate-500 mb-3">Type the 3 readings shown on the blood pressure monitor's screen.</p>
-          <div className="space-y-2.5">
-            {FIELDS.map((f) => (
-              <button
-                key={f.key}
-                type="button"
-                onClick={() => setActive(f.key)}
-                className={`w-full p-3 rounded-2xl border-2 flex items-center justify-between text-left transition-all ${
-                  bad.has(f.key)
-                    ? "border-rose-400 bg-rose-50"
-                    : active === f.key
-                      ? "border-teal-600 bg-teal-50/50 shadow-sm ring-2 ring-teal-600/20"
-                      : "border-slate-200 bg-slate-50 hover:bg-slate-100"
-                }`}
-              >
-                <div>
-                  <span className="text-[11px] font-bold text-slate-500 uppercase block">
-                    {f.km} ({f.en})
-                  </span>
-                  <span className="text-xs text-slate-400">ធម្មតា: {f.normal}</span>
-                </div>
-                <div className="flex items-baseline gap-1.5">
-                  <span className={`text-2xl font-black font-mono ${f.key === "pulse" ? "text-rose-600" : "text-slate-900"}`}>
-                    {values[f.key] || "--"}
-                  </span>
-                  <span className="text-xs font-semibold text-slate-400">{f.unit}</span>
-                </div>
-              </button>
-            ))}
-          </div>
-          <p className="text-xs text-rose-600 font-semibold min-h-[1.5em] mt-2">{inputMsg}</p>
-          <div className="mt-auto flex items-center gap-2 pt-2 border-t border-slate-100">
-            <button
-              onClick={skip}
-              className="px-4 py-2.5 bg-white border border-slate-300 text-slate-700 font-bold rounded-xl flex items-center gap-1.5 active:scale-95"
-            >
-              <SkipForward size={16} />
-              <span>រំលង (Skip)</span>
-            </button>
-          </div>
-        </div>
+        <div className="flex items-center gap-2">
+          {/* <button
+            type="button"
+            onClick={() => setDebugOpen(true)}
+            className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 text-xs font-bold shadow-sm active:scale-95 transition-all"
+            title="Verify glucose & SpO2 data"
+          >
+            <Bug size={16} />
+            <span>Debug Data</span>
+          </button> */}
 
-        {/* Keypad */}
-        <div className="w-full md:w-64 bg-slate-50 border border-slate-200 rounded-3xl p-3.5 flex flex-col">
-          <div className="text-center pb-2 mb-2 border-b border-slate-200/60 text-xs font-bold text-teal-800">
-            កំពុងបញ្ចូល: {FIELDS.find((f) => f.key === active)!.km}
-          </div>
-          <div className="grid grid-cols-3 gap-2 flex-1">
-            {["1", "2", "3", "4", "5", "6", "7", "8", "9"].map((n) => (
-              <button
-                key={n}
-                type="button"
-                onClick={() => type(n)}
-                className="bg-white hover:bg-teal-50 active:bg-teal-100 border border-slate-200 rounded-2xl py-3 text-2xl font-black text-slate-800 shadow-sm transition-all active:scale-95"
-              >
-                {n}
-              </button>
-            ))}
-            <button
-              type="button"
-              onClick={clear}
-              className="bg-slate-200 hover:bg-slate-300 border border-slate-300 rounded-2xl py-3 text-xs font-bold text-slate-700 active:scale-95"
-            >
-              Clear
-            </button>
-            <button
-              type="button"
-              onClick={() => type("0")}
-              className="bg-white hover:bg-teal-50 active:bg-teal-100 border border-slate-200 rounded-2xl py-3 text-2xl font-black text-slate-800 shadow-sm active:scale-95"
-            >
-              0
-            </button>
-            <button
-              type="button"
-              onClick={del}
-              className="bg-slate-200 hover:bg-slate-300 border border-slate-300 rounded-2xl py-3 text-slate-700 active:scale-95 flex items-center justify-center"
-            >
-              <Delete size={20} />
-            </button>
-          </div>
           <button
             type="button"
-            onClick={nextField}
-            className="mt-3 w-full py-2.5 bg-teal-600 hover:bg-teal-700 active:scale-95 text-white font-bold rounded-xl text-xs flex items-center justify-center gap-1.5"
+            onClick={handleNext}
+            disabled={(!hasStarted && !isComplete) || running}
+            className={`flex items-center space-x-2 px-6 py-2 rounded-lg shadow-sm font-bold transition-all min-w-[180px] justify-center ${
+              (hasStarted || isComplete) && !running
+                ? "text-white bg-teal-600 hover:bg-teal-700 active:scale-95 animate-pulse"
+                : "text-slate-400 bg-slate-300 cursor-not-allowed opacity-80"
+            }`}
           >
-            {active === "pulse" ? (
-              <>
-                <CheckCircle2 size={16} />
-                <span>រួចរាល់ (Finish BP)</span>
-              </>
-            ) : (
-              <>
-                <span>ប្រអប់បន្ទាប់ (Next Field)</span>
-                <ArrowRight size={14} />
-              </>
-            )}
+            <span>វិភាគ (Analyze)</span>
+            <ArrowRight size={24} />
           </button>
         </div>
       </div>
-    </MeasureShell>
+
+      {/* Header */}
+      <div className="pt-24 pb-4 px-8 text-center bg-white shadow-sm z-0">
+        <h1 className="font-['Moul'] text-3xl text-teal-900 mb-2">
+          ការណែនាំអំពីរបៀបវាស់វែងសុខភាព
+        </h1>
+        <p className="text-xl text-slate-500">
+          Instructions for Health Measurements — Step 3 of 3 (Glucose &amp;
+          SpO2)
+        </p>
+      </div>
+
+      {/* Single Center Card (Old Optical PPG/Glucose UI + Post-Start Inputs) */}
+      <div className="flex-1 p-6 flex items-center justify-center overflow-y-auto">
+        <motion.div
+          className="bg-white rounded-3xl shadow-xl border-2 border-blue-100 p-7 sm:p-9 flex flex-col items-center text-center max-w-xl w-full relative overflow-hidden"
+          initial={{ opacity: 0, scale: 0.95 }}
+          animate={{ opacity: 1, scale: 1 }}
+          transition={{ duration: 0.4 }}
+        >
+          {/* Outer glow pulse rings */}
+          <motion.div
+            className="absolute w-56 h-56 rounded-full border-4 border-blue-200 pointer-events-none"
+            animate={{ scale: [1, 1.12, 1], opacity: [0.6, 0.2, 0.6] }}
+            transition={{ duration: 1.6, repeat: Infinity, ease: "easeInOut" }}
+          />
+          <motion.div
+            className="absolute w-44 h-44 rounded-full border-4 border-blue-300 pointer-events-none"
+            animate={{ scale: [1.12, 1, 1.12], opacity: [0.2, 0.7, 0.2] }}
+            transition={{ duration: 1.6, repeat: Infinity, ease: "easeInOut" }}
+          />
+
+          {/* Finger + Sensor illustration */}
+          <div className="w-32 h-32 bg-blue-50 rounded-full flex items-center justify-center mb-4 shadow-inner relative z-10">
+            <svg
+              viewBox="0 0 80 80"
+              width="68"
+              height="68"
+              fill="none"
+              xmlns="http://www.w3.org/2000/svg"
+            >
+              <ellipse
+                cx="40"
+                cy="62"
+                rx="24"
+                ry="10"
+                fill="#93C5FD"
+                opacity="0.8"
+              />
+              <motion.ellipse
+                cx="40"
+                cy="62"
+                rx="14"
+                ry="6"
+                fill="#3B82F6"
+                opacity="0.6"
+              />
+              <ellipse
+                cx="40"
+                cy="62"
+                rx="8"
+                ry="4"
+                fill="#60A5FA"
+                opacity="0.9"
+              />
+              <rect
+                x="30"
+                y="20"
+                width="20"
+                height="42"
+                rx="10"
+                fill="#FBBF99"
+              />
+              <ellipse cx="40" cy="20" rx="10" ry="10" fill="#FBBF99" />
+              <rect
+                x="33"
+                y="22"
+                width="14"
+                height="10"
+                rx="6"
+                fill="#FDE68A"
+                opacity="0.7"
+              />
+            </svg>
+            <motion.div
+              className="absolute w-16 h-16 bg-blue-400 rounded-full blur-2xl opacity-30"
+              animate={{ scale: [1, 1.6, 1], opacity: [0.2, 0.5, 0.2] }}
+              transition={{ duration: 1.4, repeat: Infinity }}
+            />
+          </div>
+
+          <h3 className="font-['Moul'] text-2xl sm:text-3xl text-teal-900 mb-1.5 z-10 leading-relaxed">
+            ៣. ដាក់ចុងម្រាមដៃ
+          </h3>
+          <p className="text-lg sm:text-xl text-blue-700 font-bold mb-1 z-10">
+            លើឧបករណ៍វាស់ជាតិស្ករ និង SpO2 (មិនចាក់ម្ជុល)
+          </p>
+          <p className="text-sm text-slate-500 mb-4 z-10">
+            Place fingertip gently on the optical sensor — No needles (
+            {GLUCOSE_DURATION_SEC}s window)
+          </p>
+
+          {/* Start / Stop / Skip Controls */}
+          <div className="flex items-center gap-2.5 w-full z-10">
+            <button
+              type="button"
+              onClick={handleStart}
+              disabled={running}
+              className="flex-1 py-3 px-4 bg-teal-600 hover:bg-teal-700 active:scale-95 text-white font-bold rounded-2xl shadow-lg shadow-teal-700/20 flex items-center justify-center gap-2 transition-all disabled:opacity-40"
+            >
+              <Play size={18} className="fill-white" />
+              <span>
+                {running
+                  ? `កំពុងអាន (${elapsedSec}s / ${GLUCOSE_DURATION_SEC}s)`
+                  : hasStarted
+                    ? `វាស់ម្តងទៀត (${GLUCOSE_DURATION_SEC}s)`
+                    : `ចាប់ផ្តើម (Start ${GLUCOSE_DURATION_SEC}s)`}
+              </span>
+            </button>
+
+            {running && (
+              <button
+                type="button"
+                onClick={handleStop}
+                className="px-4 py-3 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-2xl flex items-center gap-1.5 active:scale-95 transition-all"
+              >
+                <Square size={16} />
+                <span>Stop</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={handleSkip}
+              disabled={running}
+              className="px-4 py-3 bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 font-bold rounded-2xl flex items-center gap-1.5 active:scale-95 transition-all disabled:opacity-40"
+            >
+              <SkipForward size={18} />
+              <span>រំលង</span>
+            </button>
+          </div>
+
+          {/* Manual Inputs Shown After User Clicks Start */}
+          {hasStarted && (
+            <div className="w-full mt-4 pt-4 border-t border-slate-200 text-left z-10 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-teal-900">
+                  បញ្ចូលទិន្នន័យ (SpO2 &amp; Glucose):
+                </span>
+                {inputError && (
+                  <span className="text-[11px] font-semibold text-rose-600">
+                    {inputError}
+                  </span>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                    SpO2 (%)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.1"
+                    inputMode="decimal"
+                    placeholder="98"
+                    value={values.spo2_percent}
+                    onChange={(e) =>
+                      setValues((prev) => ({
+                        ...prev,
+                        spo2_percent: e.target.value,
+                      }))
+                    }
+                    className="w-full px-2.5 py-2 rounded-xl border border-slate-300 bg-slate-50 text-sm font-bold text-slate-900 focus:bg-white focus:border-teal-600 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                    Glucose (mg/dL)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.1"
+                    inputMode="decimal"
+                    placeholder="95"
+                    value={values.glucose_mgdl}
+                    onChange={(e) =>
+                      setValues((prev) => ({
+                        ...prev,
+                        glucose_mgdl: e.target.value,
+                      }))
+                    }
+                    className="w-full px-2.5 py-2 rounded-xl border border-slate-300 bg-slate-50 text-sm font-bold text-slate-900 focus:bg-white focus:border-teal-600 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                    RPG (mg/dL)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.1"
+                    inputMode="decimal"
+                    placeholder="Random glucose"
+                    value={values.rpg_mgdl}
+                    onChange={(e) =>
+                      setValues((prev) => ({
+                        ...prev,
+                        rpg_mgdl: e.target.value,
+                      }))
+                    }
+                    className="w-full px-2.5 py-2 rounded-xl border border-slate-300 bg-slate-50 text-sm font-bold text-slate-900 focus:bg-white focus:border-teal-600 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                    FPG (mg/dL)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.1"
+                    inputMode="decimal"
+                    placeholder="Fasting glucose"
+                    value={values.fpg_mgdl}
+                    onChange={(e) =>
+                      setValues((prev) => ({
+                        ...prev,
+                        fpg_mgdl: e.target.value,
+                      }))
+                    }
+                    className="w-full px-2.5 py-2 rounded-xl border border-slate-300 bg-slate-50 text-sm font-bold text-slate-900 focus:bg-white focus:border-teal-600 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end pt-1">
+                <button
+                  type="button"
+                  onClick={handleSaveInputs}
+                  className="px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold flex items-center gap-1.5 active:scale-95 transition-all"
+                >
+                  <CheckCircle2 size={14} />
+                  <span>រក្សាទុក (Save)</span>
+                </button>
+              </div>
+            </div>
+          )}
+        </motion.div>
+      </div>
+
+      {/* Footer Sensor Status */}
+      <div
+        className={`py-4 px-8 flex items-center justify-center space-x-4 shadow-[0_-4px_10px_rgba(0,0,0,0.1)] transition-colors duration-500 z-10 ${
+          isComplete
+            ? "bg-teal-700 text-white"
+            : isError
+              ? "bg-rose-800 text-white"
+              : "bg-slate-800 text-teal-100"
+        }`}
+      >
+        <div className="relative flex items-center justify-center w-8 h-8 shrink-0">
+          <svg className="w-8 h-8 transform -rotate-90">
+            <circle
+              cx="16"
+              cy="16"
+              r="14"
+              stroke="currentColor"
+              strokeWidth="3"
+              fill="transparent"
+              className="opacity-20"
+            />
+            <circle
+              cx="16"
+              cy="16"
+              r="14"
+              stroke="currentColor"
+              strokeWidth="3"
+              fill="transparent"
+              strokeDasharray={2 * Math.PI * 14}
+              strokeDashoffset={2 * Math.PI * 14 * (1 - progressPct / 100)}
+              className="transition-all duration-150"
+            />
+          </svg>
+          {isComplete && (
+            <span className="absolute inset-0 flex items-center justify-center font-bold text-[10px]">
+              ✓
+            </span>
+          )}
+        </div>
+        <span className="text-base sm:text-lg font-bold">{footerText}</span>
+      </div>
+
+      {/* Debug Verification Modal */}
+      {debugOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4 font-mono text-xs">
+          <div className="bg-slate-900 text-slate-100 border border-slate-700 rounded-2xl max-w-2xl w-full max-h-[85vh] flex flex-col shadow-2xl overflow-hidden">
+            <div className="px-5 py-3.5 bg-slate-800 border-b border-slate-700 flex items-center justify-between">
+              <div className="flex items-center gap-2 text-amber-300 font-bold">
+                <Bug size={16} />
+                <span>Step 3 Glucose &amp; SpO2 Verification Modal</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDebugLogs([]);
+                    setLastApiResponse(null);
+                  }}
+                  className="px-2.5 py-1 rounded bg-slate-700 hover:bg-slate-600 text-slate-200 flex items-center gap-1"
+                >
+                  <RotateCcw size={13} />
+                  <span>Clear</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDebugOpen(false)}
+                  className="p-1 rounded bg-slate-700 hover:bg-rose-600 text-white"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="bg-slate-950 border border-slate-800 rounded-xl p-3">
+                  <p className="text-teal-400 font-bold mb-1.5">
+                    1. Vitals Store &amp; Draft
+                  </p>
+                  <pre className="text-[11px] text-slate-300 overflow-x-auto">
+                    {JSON.stringify(
+                      {
+                        hasStarted,
+                        running,
+                        elapsedSec,
+                        vitalsStatus,
+                        draftValues: values,
+                        storedVitals: {
+                          spo2_percent: vitals.spo2_percent,
+                          glucose_mgdl: (vitals as Record<string, unknown>)
+                            .glucose_mgdl,
+                          rpg_mgdl: vitals.rpg_mgdl,
+                          fpg_mgdl: vitals.fpg_mgdl,
+                        },
+                      },
+                      null,
+                      2,
+                    )}
+                  </pre>
+                </div>
+
+                <div className="bg-slate-950 border border-slate-800 rounded-xl p-3">
+                  <p className="text-amber-300 font-bold mb-1.5">
+                    2. Last Station Response
+                  </p>
+                  <pre className="text-[11px] text-emerald-300 overflow-x-auto max-h-44">
+                    {JSON.stringify(lastApiResponse ?? null, null, 2)}
+                  </pre>
+                </div>
+              </div>
+
+              <div className="bg-slate-950 border border-slate-800 rounded-xl p-3">
+                <p className="text-sky-400 font-bold mb-2">
+                  3. Event Log ({debugLogs.length})
+                </p>
+                {debugLogs.length === 0 ? (
+                  <p className="text-slate-500">
+                    No events logged yet. Click Start to begin and reveal SpO2
+                    &amp; Glucose inputs.
+                  </p>
+                ) : (
+                  <div className="space-y-2 max-h-56 overflow-y-auto">
+                    {debugLogs.map((entry, idx) => (
+                      <div
+                        key={`${entry.time}-${idx}`}
+                        className="border-b border-slate-800/80 pb-2 last:border-b-0"
+                      >
+                        <div className="text-[11px] text-slate-400">
+                          [{entry.time}]{" "}
+                          <span className="text-amber-300 font-bold">
+                            {entry.event}
+                          </span>
+                        </div>
+                        <pre className="text-[11px] text-slate-300 overflow-x-auto mt-0.5">
+                          {JSON.stringify(entry.payload, null, 2)}
+                        </pre>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
   );
 }

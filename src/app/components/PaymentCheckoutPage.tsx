@@ -28,16 +28,20 @@ declare global {
   }
 }
 
+// Module-level cache so concurrent mounts wait on the same network call
+let submissionPromise: Promise<string | null> | null = null;
+let currentSubmissionSessionId: string | null = null;
+
 export default function PaymentCheckoutPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const store = useCheckupStore();
 
-  // 1. Resolve Kiosk ID (Query Param -> Native Electron window -> Vite .env -> Default UUID)
   const kioskId =
     searchParams.get("kiosk_id") ||
     window.kioskEnv?.getKioskId?.() ||
-    import.meta.env.VITE_KIOSK_DEVICE_ID;
+    import.meta.env.VITE_KIOSK_DEVICE_ID ||
+    "KIOSK-DEV-001";
 
   const patientName =
     searchParams.get("name") || store.user?.fullname || "Walk-in Patient";
@@ -46,15 +50,12 @@ export default function PaymentCheckoutPage() {
   const [loading, setLoading] = useState(false);
   const [checkingStatus, setCheckingStatus] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [recordId, setRecordId] = useState<string | null>(
-    searchParams.get("record_id") || sessionStorage.getItem("record_id"),
-  );
+  const [recordId, setRecordId] = useState<string | null>(null);
   const [payData, setPayData] = useState<AbaPurchaseResponse | null>(null);
 
   const pollIntervalRef = useRef<NodeJS.Timeout | null>(null);
-  const assessmentTriggeredRef = useRef(false);
 
-  // 2. Fetch Latest Hardware Readings from Station Local Daemon
+  // Fetch Latest Hardware Readings from Station Local Daemon
   const syncHardwareStationData = async () => {
     try {
       const stationRes = await apiService(
@@ -67,23 +68,13 @@ export default function PaymentCheckoutPage() {
       const stationResults = stationRes?.results || stationRes?.data?.results;
 
       if (stationResults) {
-        // Merge station results into the checkup vitals store
         const updatedVitals: Record<string, any> = {};
 
-        if (stationResults.heightCm) {
-          updatedVitals.height_cm = Number(stationResults.heightCm);
-        }
-        if (stationResults.weightKg) {
-          updatedVitals.weight_kg = Number(stationResults.weightKg);
-        }
-        if (stationResults.heartRate) {
-          updatedVitals.heart_rate_bpm = Number(stationResults.heartRate);
-        }
-        if (stationResults.spo2) {
-          updatedVitals.spo2_percent = Number(stationResults.spo2);
-        }
+        if (stationResults.heightCm) updatedVitals.height_cm = Number(stationResults.heightCm);
+        if (stationResults.weightKg) updatedVitals.weight_kg = Number(stationResults.weightKg);
+        if (stationResults.heartRate) updatedVitals.heart_rate_bpm = Number(stationResults.heartRate);
+        if (stationResults.spo2) updatedVitals.spo2_percent = Number(stationResults.spo2);
 
-        // Keep existing BP and pulse readings if manually entered
         if (Object.keys(updatedVitals).length > 0) {
           store.updateVitals(updatedVitals);
           return {
@@ -98,7 +89,7 @@ export default function PaymentCheckoutPage() {
     return store.vitals;
   };
 
-  // 3. Initialize PayWay Purchase with the created record ID
+  // Initialize PayWay Purchase with the active record ID
   const initiatePurchase = async (activeRecordId: string) => {
     setLoading(true);
     setError(null);
@@ -107,7 +98,7 @@ export default function PaymentCheckoutPage() {
         patient_record_id: activeRecordId,
         kiosk_device_id: kioskId,
         charge_fee: fee,
-        currency: "usd", // Backend normalizes to uppercase USD
+        currency: "usd",
         patient_name: patientName,
       };
 
@@ -120,9 +111,7 @@ export default function PaymentCheckoutPage() {
       const data: AbaPurchaseResponse = res?.data || res;
 
       if (!data?.hash || !data?.tran_id) {
-        throw new Error(
-          "Invalid transaction parameters returned from payment gateway.",
-        );
+        throw new Error("Invalid transaction parameters returned from payment gateway.");
       }
 
       setPayData(data);
@@ -137,65 +126,88 @@ export default function PaymentCheckoutPage() {
     }
   };
 
-  // 4. Background Assessment & Sequenced Initiation
+  // Background Assessment Execution
+  const executeSubmit = async (activeSessionId: string): Promise<string> => {
+    const resolvedVitals = await syncHardwareStationData();
+
+    const payload = {
+      kiosk_id: kioskId,
+      session_id: activeSessionId,
+      vitals: resolvedVitals || store.vitals,
+      questionnaire: store.questionnaire,
+    };
+
+    console.log("Submitting payload to /assessment/submit:", payload);
+
+    const res = await apiService(
+      "/kch-api/api/v1/assessment/submit?lang=km",
+      "POST",
+      payload,
+    );
+
+    const assessmentResult = res?.data || res;
+    const createdId = String(
+      assessmentResult?.record_id ||
+        assessmentResult?.patient_record_id ||
+        assessmentResult?.id ||
+        "",
+    );
+
+    if (!createdId) {
+      throw new Error("Assessment submission succeeded but returned no record_id.");
+    }
+
+    if (assessmentResult) {
+      sessionStorage.setItem("kch_screening_result", JSON.stringify(assessmentResult));
+    }
+    sessionStorage.setItem(`record_id_${activeSessionId}`, createdId);
+
+    return createdId;
+  };
+
   const runWorkflow = async () => {
-    if (assessmentTriggeredRef.current) return;
-    assessmentTriggeredRef.current = true;
+    const queryRecordId = searchParams.get("record_id");
+    const activeSessionId = store.sessionId || "default-session";
+
+    // 1. If explicit query parameter exists, use it directly
+    if (queryRecordId) {
+      setRecordId(queryRecordId);
+      await initiatePurchase(queryRecordId);
+      return;
+    }
+
+    // 2. Check if this exact session was already submitted
+    const cachedSessionRecordId = sessionStorage.getItem(`record_id_${activeSessionId}`);
+    if (cachedSessionRecordId) {
+      setRecordId(cachedSessionRecordId);
+      await initiatePurchase(cachedSessionRecordId);
+      return;
+    }
 
     try {
       setLoading(true);
+      setError(null);
 
-      // 4a. Query station daemon to capture any final hardware results
-      const resolvedVitals = await syncHardwareStationData();
-
-      // Check if record_id is already known
-      let targetRecordId =
-        searchParams.get("record_id") || sessionStorage.getItem("record_id");
-
-      // 4b. Submit assessment if not submitted yet
-      if (!targetRecordId) {
-        const payload = {
-          kiosk_id: kioskId,
-          session_id: store.sessionId,
-          vitals: resolvedVitals || store.vitals,
-          questionnaire: store.questionnaire,
-        };
-        
-        console.log("=== Payload Data ===", payload);
-        console.log("Payload JSON:", JSON.stringify(payload, null, 2));
-
-        const res = await apiService(
-          "/kch-api/api/v1/assessment/submit?lang=km",
-          "POST",
-          payload,
-        );
-
-        const assessmentResult = res?.data || res;
-        const createdRecordId =
-          assessmentResult?.record_id || assessmentResult?.patient_record_id;
-
-        if (createdRecordId) {
-          targetRecordId = String(createdRecordId);
-          setRecordId(targetRecordId);
-          sessionStorage.setItem("record_id", targetRecordId);
-        }
-
-        if (assessmentResult) {
-          sessionStorage.setItem(
-            "kch_screening_result",
-            JSON.stringify(assessmentResult),
-          );
-        }
+      // 3. Reset promise cache if session changed
+      if (currentSubmissionSessionId !== activeSessionId) {
+        submissionPromise = null;
+        currentSubmissionSessionId = activeSessionId;
       }
 
-      // If record_id is still missing, fallback to prevent validation failure
-      const finalRecordId = targetRecordId || defaultKioskUUID;
-      setRecordId(finalRecordId);
+      // 4. Reuse active submission promise if one is already running
+      if (!submissionPromise) {
+        submissionPromise = executeSubmit(activeSessionId);
+      }
 
-      // Trigger purchase initiation
-      await initiatePurchase(finalRecordId);
+      const finalRecordId = await submissionPromise;
+      if (finalRecordId) {
+        setRecordId(finalRecordId);
+        await initiatePurchase(finalRecordId);
+      }
     } catch (err: any) {
       console.error("Background assessment error:", err);
+      // Reset so user can retry on failure
+      submissionPromise = null;
       setError(err?.message || "Failed to process assessment");
       setLoading(false);
     }
@@ -209,7 +221,7 @@ export default function PaymentCheckoutPage() {
     };
   }, []);
 
-  // 5. Poll transaction status
+  // Poll transaction status
   const startStatusPolling = (tranId: string) => {
     if (pollIntervalRef.current) clearInterval(pollIntervalRef.current);
 
@@ -234,9 +246,7 @@ export default function PaymentCheckoutPage() {
         ) {
           if (pollIntervalRef.current) clearInterval(pollIntervalRef.current);
 
-          const activeRecordId =
-            recordId || sessionStorage.getItem("record_id") || "";
-
+          const activeRecordId = recordId || "";
           navigate(`/results?record_id=${activeRecordId}&tran_id=${tranId}`);
         }
       } catch (e) {
@@ -245,14 +255,12 @@ export default function PaymentCheckoutPage() {
     }, 4000);
   };
 
-  // 6. Open ABA PayWay Modal / Checkout
+  // Open ABA PayWay Modal / Checkout
   const handleOpenAbaCheckout = (mode: "popup" | "new_tab" = "popup") => {
     if (!payData) return;
 
     try {
-      let iframe = document.getElementById(
-        "aba_webservice",
-      ) as HTMLIFrameElement | null;
+      let iframe = document.getElementById("aba_webservice") as HTMLIFrameElement | null;
       if (!iframe) {
         iframe = document.createElement("iframe");
         iframe.name = "aba_webservice";
@@ -302,8 +310,7 @@ export default function PaymentCheckoutPage() {
         google_pay_token: payData.google_pay_token || "",
         skip_success_page: payData.skip_success_page ?? 1,
         payment_gate: payData.payment_gate ?? 0,
-        view_type:
-          mode === "new_tab" ? "hosted_view" : payData.view_type || "popup",
+        view_type: mode === "new_tab" ? "hosted_view" : payData.view_type || "popup",
         hash: payData.hash,
       };
 
@@ -311,8 +318,7 @@ export default function PaymentCheckoutPage() {
         const input = document.createElement("input");
         input.type = "hidden";
         input.name = key;
-        input.value =
-          value === undefined || value === null ? "" : String(value);
+        input.value = value === undefined || value === null ? "" : String(value);
         form.appendChild(input);
       });
 
@@ -323,8 +329,8 @@ export default function PaymentCheckoutPage() {
       if (mode === "new_tab") {
         form.submit();
       } else {
-        if (AbaPayway && typeof AbaPayway.checkout === "function") {
-          AbaPayway.checkout();
+        if (window.AbaPayway && typeof window.AbaPayway.checkout === "function") {
+          window.AbaPayway.checkout();
         } else {
           form.submit();
         }
@@ -336,15 +342,13 @@ export default function PaymentCheckoutPage() {
   };
 
   return (
-    <div className="relative h-full w-full bg-gradient-to-br from-teal-800 to-teal-900 flex flex-col justify-between p-4 md:p-6 font-['Noto_Sans_Khmer',sans-serif] text-slate-800">
-      {/* Background patterns */}
+    <div className="min-h-screen bg-gradient-to-br from-teal-800 to-teal-900 flex flex-col justify-between p-4 font-['Noto_Sans_Khmer',sans-serif] relative overflow-hidden">
       <div className="absolute inset-0 opacity-10 pointer-events-none flex flex-wrap gap-12 items-center justify-center">
         {[...Array(20)].map((_, i) => (
           <Activity key={i} size={48} className="text-teal-200" />
         ))}
       </div>
 
-      {/* Main Payment Container */}
       <main className="w-full max-w-xl mx-auto my-auto z-10">
         <div className="bg-white rounded-3xl p-6 sm:p-8 shadow-2xl border border-teal-800/20">
           <div className="text-center mb-6">
@@ -365,7 +369,10 @@ export default function PaymentCheckoutPage() {
               <div className="flex-1">
                 <p className="font-semibold">{error}</p>
                 <button
-                  onClick={runWorkflow}
+                  onClick={() => {
+                    submissionPromise = null;
+                    runWorkflow();
+                  }}
                   className="mt-1 text-teal-700 underline font-bold"
                 >
                   ព្យាយាមម្តងទៀត (Retry)
@@ -374,7 +381,6 @@ export default function PaymentCheckoutPage() {
             </div>
           )}
 
-          {/* Invoice Summary Card */}
           <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 mb-6 space-y-2.5 text-xs">
             <div className="flex justify-between items-center text-slate-500">
               <span>អ្នកជំងឺ (Patient):</span>
@@ -408,7 +414,6 @@ export default function PaymentCheckoutPage() {
             </div>
           </div>
 
-          {/* Payment Method Option */}
           <div className="border-2 border-[#00A884] bg-teal-50/40 rounded-2xl p-4 mb-6 flex items-center justify-between">
             <div className="flex items-center gap-3">
               <div className="w-10 h-10 bg-white rounded-xl flex items-center justify-center shadow-sm border border-teal-200">
@@ -435,11 +440,9 @@ export default function PaymentCheckoutPage() {
             style={{ display: "none" }}
           />
 
-          {/* Modal Popup Button */}
           <button
             type="button"
             disabled={loading || !payData}
-            // onClick={() => handleOpenAbaCheckout("popup")}
             onClick={() => handleOpenAbaCheckout("new_tab")}
             className="w-full py-4 bg-[#00A884] hover:bg-[#008f70] active:scale-[0.98] text-white font-bold rounded-2xl shadow-lg transition-all text-sm flex items-center justify-center gap-2 disabled:opacity-50"
           >
@@ -456,17 +459,6 @@ export default function PaymentCheckoutPage() {
             )}
           </button>
 
-          {/* New Tab Mode Button */}
-          {/* <button
-            type="button"
-            disabled={loading || !payData}
-            onClick={() => handleOpenAbaCheckout("new_tab")}
-            className="w-full mt-3 py-3 border border-slate-200 hover:bg-slate-50 active:scale-[0.98] text-slate-600 rounded-2xl text-xs font-bold transition-all flex items-center justify-center gap-2 disabled:opacity-50"
-          >
-            <ExternalLink size={15} />
-            <span>បើកផ្ទាំងទូទាត់ថ្មី (Open in New Tab)</span>
-          </button> */}
-
           {checkingStatus && (
             <div className="mt-4 flex items-center justify-center gap-2 text-xs text-teal-700 bg-teal-50 py-2.5 rounded-xl border border-teal-200">
               <Loader2 size={14} className="animate-spin" />
@@ -478,10 +470,8 @@ export default function PaymentCheckoutPage() {
         </div>
       </main>
 
-      {/* Footer Branding */}
       <footer className="text-center py-2 text-[11px] text-teal-200/60 z-10">
-        ទូរសុខភាពសហគមន៍ខ្មែរ · Khmer Community Health (Secure ABA PayWay
-        Gateway)
+        ទូរសុខភាពសហគមន៍ខ្មែរ · Khmer Community Health (Secure ABA PayWay Gateway)
       </footer>
     </div>
   );
