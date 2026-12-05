@@ -1,12 +1,28 @@
 import { useNavigate } from "react-router";
-import { ArrowLeft, ArrowRight, CheckCircle2, Circle, Droplet } from "lucide-react";
+import { useRef } from "react";
+import {
+  ArrowLeft,
+  ArrowRight,
+  CheckCircle2,
+  Circle,
+  Droplet,
+} from "lucide-react";
 import { useCheckupStore } from "../../stores/useCheckupStore";
-
+import { NextStepButton } from "../components/questionnaire/NextStepButton";
+import { useScrollToTop } from "../hooks/useScrollToTop";
 
 export function DiabetesQuestionsScreen() {
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  useScrollToTop(scrollContainerRef);
+
   const navigate = useNavigate();
   const { questionnaire, updateQuestionnaire } = useCheckupStore();
-
+  const goNext = () => {
+    if (scrollContainerRef.current) {
+      scrollContainerRef.current.scrollTop = 0;
+    }
+    navigate("/handwash");
+  };
   const handleUpdate = (field: string, value: any) => {
     updateQuestionnaire({ [field]: value });
   };
@@ -40,18 +56,26 @@ export function DiabetesQuestionsScreen() {
           <span>ត្រឡប់ក្រោយ</span>
         </button>
         <div className="flex items-center space-x-3 text-sm font-medium">
-          <span className="bg-teal-200 text-teal-700 rounded-full w-7 h-7 flex items-center justify-center font-bold text-xs">✓</span>
+          <span className="bg-teal-200 text-teal-700 rounded-full w-7 h-7 flex items-center justify-center font-bold text-xs">
+            ✓
+          </span>
           <span className="text-slate-300">—</span>
-          <span className="bg-teal-200 text-teal-700 rounded-full w-7 h-7 flex items-center justify-center font-bold text-xs">✓</span>
+          <span className="bg-teal-200 text-teal-700 rounded-full w-7 h-7 flex items-center justify-center font-bold text-xs">
+            ✓
+          </span>
           <span className="text-slate-300">—</span>
-          <span className="bg-teal-600 text-white rounded-full w-7 h-7 flex items-center justify-center font-bold text-xs">៣</span>
+          <span className="bg-teal-600 text-white rounded-full w-7 h-7 flex items-center justify-center font-bold text-xs">
+            ៣
+          </span>
         </div>
         <button
           onClick={() => navigate("/handwash")}
           // onClick={() => navigate("/payment")}
           disabled={!isComplete}
           className={`flex items-center space-x-2 px-6 py-2 rounded-xl shadow-sm font-bold active:scale-95 transition-all text-sm ${
-            isComplete ? "text-white bg-teal-600 hover:bg-teal-700" : "text-slate-400 bg-slate-200 cursor-not-allowed"
+            isComplete
+              ? "text-white bg-teal-600 hover:bg-teal-700"
+              : "text-slate-400 bg-slate-200 cursor-not-allowed"
           }`}
         >
           <span>បន្ត (Next)</span>
@@ -66,41 +90,60 @@ export function DiabetesQuestionsScreen() {
             <Droplet size={28} className="text-blue-500" />
           </div>
           <div className="text-center">
-            <h1 className="font-['Moul'] text-2xl text-teal-900 mb-0.5">ការវាយតម្លៃជំងឺទឹកនោមផ្អែម</h1>
-            <p className="text-sm text-slate-500">Diabetes & Osmotic Symptoms Assessment ({answeredCount}/6 answered)</p>
+            <h1 className="font-['Moul'] text-2xl text-teal-900 mb-0.5">
+              ការវាយតម្លៃជំងឺទឹកនោមផ្អែម
+            </h1>
+            <p className="text-sm text-slate-500">
+              Diabetes & Osmotic Symptoms Assessment ({answeredCount}/6
+              answered)
+            </p>
           </div>
         </div>
       </div>
 
       {/* Questionnaire Form */}
-      <div className="flex-1 overflow-y-auto p-5">
+      <div ref={scrollContainerRef} className="flex-1 overflow-y-auto p-5">
         <div className="max-w-3xl mx-auto space-y-4 pb-8">
-
           {/* 1. Known Diabetes Diagnosis */}
           <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
             <p className="text-base text-slate-800 font-bold leading-relaxed mb-1">
-              ១. តើអ្នកធ្លាប់ត្រូវបានគ្រូពេទ្យធ្វើរោគវិនិច្ឆ័យថាមានជំងឺទឹកនោមផ្អែមដែរឬទេ?
+              ១.
+              តើអ្នកធ្លាប់ត្រូវបានគ្រូពេទ្យធ្វើរោគវិនិច្ឆ័យថាមានជំងឺទឹកនោមផ្អែមដែរឬទេ?
             </p>
-            <p className="text-xs text-slate-400 mb-4">(Have you ever been diagnosed with diabetes by a doctor?)</p>
+            <p className="text-xs text-slate-400 mb-4">
+              (Have you ever been diagnosed with diabetes by a doctor?)
+            </p>
             <div className="grid grid-cols-2 gap-3">
               <button
                 type="button"
                 onClick={() => handleUpdate("known_diabetes", true)}
                 className={`py-3 rounded-xl border-2 flex items-center justify-center gap-2 font-bold transition-all ${
-                  questionnaire.known_diabetes === true ? "bg-rose-50 border-rose-500 text-rose-700" : "bg-slate-50 border-slate-200 text-slate-600"
+                  questionnaire.known_diabetes === true
+                    ? "bg-rose-50 border-rose-500 text-rose-700"
+                    : "bg-slate-50 border-slate-200 text-slate-600"
                 }`}
               >
-                {questionnaire.known_diabetes === true ? <CheckCircle2 size={20} /> : <Circle size={20} className="text-slate-300" />}
+                {questionnaire.known_diabetes === true ? (
+                  <CheckCircle2 size={20} />
+                ) : (
+                  <Circle size={20} className="text-slate-300" />
+                )}
                 <span>ធ្លាប់ (Yes)</span>
               </button>
               <button
                 type="button"
                 onClick={() => handleUpdate("known_diabetes", false)}
                 className={`py-3 rounded-xl border-2 flex items-center justify-center gap-2 font-bold transition-all ${
-                  questionnaire.known_diabetes === false ? "bg-teal-50 border-teal-600 text-teal-800" : "bg-slate-50 border-slate-200 text-slate-600"
+                  questionnaire.known_diabetes === false
+                    ? "bg-teal-50 border-teal-600 text-teal-800"
+                    : "bg-slate-50 border-slate-200 text-slate-600"
                 }`}
               >
-                {questionnaire.known_diabetes === false ? <CheckCircle2 size={20} /> : <Circle size={20} className="text-slate-300" />}
+                {questionnaire.known_diabetes === false ? (
+                  <CheckCircle2 size={20} />
+                ) : (
+                  <Circle size={20} className="text-slate-300" />
+                )}
                 <span>មិនធ្លាប់ (No)</span>
               </button>
             </div>
@@ -109,28 +152,44 @@ export function DiabetesQuestionsScreen() {
           {/* 2. On Diabetes Medication */}
           <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
             <p className="text-base text-slate-800 font-bold leading-relaxed mb-1">
-              ២. តើអ្នកកំពុងប្រើប្រាស់ថ្នាំ ឬចាក់អាំងស៊ុយលីនសម្រាប់ជំងឺទឹកនោមផ្អែមដែរឬទេ?
+              ២. តើអ្នកកំពុងប្រើប្រាស់ថ្នាំ
+              ឬចាក់អាំងស៊ុយលីនសម្រាប់ជំងឺទឹកនោមផ្អែមដែរឬទេ?
             </p>
-            <p className="text-xs text-slate-400 mb-4">(Are you currently taking antidiabetic oral medication or insulin?)</p>
+            <p className="text-xs text-slate-400 mb-4">
+              (Are you currently taking antidiabetic oral medication or
+              insulin?)
+            </p>
             <div className="grid grid-cols-2 gap-3">
               <button
                 type="button"
                 onClick={() => handleUpdate("on_antidiabetic_meds", true)}
                 className={`py-3 rounded-xl border-2 flex items-center justify-center gap-2 font-bold transition-all ${
-                  questionnaire.on_antidiabetic_meds === true ? "bg-rose-50 border-rose-500 text-rose-700" : "bg-slate-50 border-slate-200 text-slate-600"
+                  questionnaire.on_antidiabetic_meds === true
+                    ? "bg-rose-50 border-rose-500 text-rose-700"
+                    : "bg-slate-50 border-slate-200 text-slate-600"
                 }`}
               >
-                {questionnaire.on_antidiabetic_meds === true ? <CheckCircle2 size={20} /> : <Circle size={20} className="text-slate-300" />}
+                {questionnaire.on_antidiabetic_meds === true ? (
+                  <CheckCircle2 size={20} />
+                ) : (
+                  <Circle size={20} className="text-slate-300" />
+                )}
                 <span>កំពុងប្រើ (Yes)</span>
               </button>
               <button
                 type="button"
                 onClick={() => handleUpdate("on_antidiabetic_meds", false)}
                 className={`py-3 rounded-xl border-2 flex items-center justify-center gap-2 font-bold transition-all ${
-                  questionnaire.on_antidiabetic_meds === false ? "bg-teal-50 border-teal-600 text-teal-800" : "bg-slate-50 border-slate-200 text-slate-600"
+                  questionnaire.on_antidiabetic_meds === false
+                    ? "bg-teal-50 border-teal-600 text-teal-800"
+                    : "bg-slate-50 border-slate-200 text-slate-600"
                 }`}
               >
-                {questionnaire.on_antidiabetic_meds === false ? <CheckCircle2 size={20} /> : <Circle size={20} className="text-slate-300" />}
+                {questionnaire.on_antidiabetic_meds === false ? (
+                  <CheckCircle2 size={20} />
+                ) : (
+                  <Circle size={20} className="text-slate-300" />
+                )}
                 <span>មិនប្រើទេ (No)</span>
               </button>
             </div>
@@ -139,28 +198,48 @@ export function DiabetesQuestionsScreen() {
           {/* 3. Family History of Diabetes or Kidney Disease */}
           <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
             <p className="text-base text-slate-800 font-bold leading-relaxed mb-1">
-              ៣. តើឪពុកម្តាយ ឬបងប្អូនបង្កើតរបស់អ្នកមានប្រវត្តិជំងឺទឹកនោមផ្អែម ឬជំងឺតម្រងនោមដែរឬទេ?
+              ៣. តើឪពុកម្តាយ ឬបងប្អូនបង្កើតរបស់អ្នកមានប្រវត្តិជំងឺទឹកនោមផ្អែម
+              ឬជំងឺតម្រងនោមដែរឬទេ?
             </p>
-            <p className="text-xs text-slate-400 mb-4">(Do your parents or siblings have a history of diabetes or chronic kidney disease?)</p>
+            <p className="text-xs text-slate-400 mb-4">
+              (Do your parents or siblings have a history of diabetes or chronic
+              kidney disease?)
+            </p>
             <div className="grid grid-cols-2 gap-3">
               <button
                 type="button"
-                onClick={() => handleUpdate("family_history_diabetes_or_kidney", true)}
+                onClick={() =>
+                  handleUpdate("family_history_diabetes_or_kidney", true)
+                }
                 className={`py-3 rounded-xl border-2 flex items-center justify-center gap-2 font-bold transition-all ${
-                  questionnaire.family_history_diabetes_or_kidney === true ? "bg-rose-50 border-rose-500 text-rose-700" : "bg-slate-50 border-slate-200 text-slate-600"
+                  questionnaire.family_history_diabetes_or_kidney === true
+                    ? "bg-rose-50 border-rose-500 text-rose-700"
+                    : "bg-slate-50 border-slate-200 text-slate-600"
                 }`}
               >
-                {questionnaire.family_history_diabetes_or_kidney === true ? <CheckCircle2 size={20} /> : <Circle size={20} className="text-slate-300" />}
+                {questionnaire.family_history_diabetes_or_kidney === true ? (
+                  <CheckCircle2 size={20} />
+                ) : (
+                  <Circle size={20} className="text-slate-300" />
+                )}
                 <span>មាន (Yes)</span>
               </button>
               <button
                 type="button"
-                onClick={() => handleUpdate("family_history_diabetes_or_kidney", false)}
+                onClick={() =>
+                  handleUpdate("family_history_diabetes_or_kidney", false)
+                }
                 className={`py-3 rounded-xl border-2 flex items-center justify-center gap-2 font-bold transition-all ${
-                  questionnaire.family_history_diabetes_or_kidney === false ? "bg-teal-50 border-teal-600 text-teal-800" : "bg-slate-50 border-slate-200 text-slate-600"
+                  questionnaire.family_history_diabetes_or_kidney === false
+                    ? "bg-teal-50 border-teal-600 text-teal-800"
+                    : "bg-slate-50 border-slate-200 text-slate-600"
                 }`}
               >
-                {questionnaire.family_history_diabetes_or_kidney === false ? <CheckCircle2 size={20} /> : <Circle size={20} className="text-slate-300" />}
+                {questionnaire.family_history_diabetes_or_kidney === false ? (
+                  <CheckCircle2 size={20} />
+                ) : (
+                  <Circle size={20} className="text-slate-300" />
+                )}
                 <span>គ្មានទេ (No)</span>
               </button>
             </div>
@@ -169,28 +248,44 @@ export function DiabetesQuestionsScreen() {
           {/* 4. Polyuria Symptom */}
           <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
             <p className="text-base text-slate-800 font-bold leading-relaxed mb-1">
-              ៤. តើអ្នកឧស្សាហ៍នោមញឹកញាប់ ជាពិសេសក្រោកនោមនៅពេលយប់លើសពី ២ ដងដែរឬទេ?
+              ៤. តើអ្នកឧស្សាហ៍នោមញឹកញាប់ ជាពិសេសក្រោកនោមនៅពេលយប់លើសពី ២
+              ដងដែរឬទេ?
             </p>
-            <p className="text-xs text-slate-400 mb-4">(Do you experience frequent urination, especially waking up multiple times at night?)</p>
+            <p className="text-xs text-slate-400 mb-4">
+              (Do you experience frequent urination, especially waking up
+              multiple times at night?)
+            </p>
             <div className="grid grid-cols-2 gap-3">
               <button
                 type="button"
                 onClick={() => handleUpdate("symptoms_polyuria", true)}
                 className={`py-3 rounded-xl border-2 flex items-center justify-center gap-2 font-bold transition-all ${
-                  questionnaire.symptoms_polyuria === true ? "bg-rose-50 border-rose-500 text-rose-700" : "bg-slate-50 border-slate-200 text-slate-600"
+                  questionnaire.symptoms_polyuria === true
+                    ? "bg-rose-50 border-rose-500 text-rose-700"
+                    : "bg-slate-50 border-slate-200 text-slate-600"
                 }`}
               >
-                {questionnaire.symptoms_polyuria === true ? <CheckCircle2 size={20} /> : <Circle size={20} className="text-slate-300" />}
+                {questionnaire.symptoms_polyuria === true ? (
+                  <CheckCircle2 size={20} />
+                ) : (
+                  <Circle size={20} className="text-slate-300" />
+                )}
                 <span>បាទ/ចាស (Yes)</span>
               </button>
               <button
                 type="button"
                 onClick={() => handleUpdate("symptoms_polyuria", false)}
                 className={`py-3 rounded-xl border-2 flex items-center justify-center gap-2 font-bold transition-all ${
-                  questionnaire.symptoms_polyuria === false ? "bg-teal-50 border-teal-600 text-teal-800" : "bg-slate-50 border-slate-200 text-slate-600"
+                  questionnaire.symptoms_polyuria === false
+                    ? "bg-teal-50 border-teal-600 text-teal-800"
+                    : "bg-slate-50 border-slate-200 text-slate-600"
                 }`}
               >
-                {questionnaire.symptoms_polyuria === false ? <CheckCircle2 size={20} /> : <Circle size={20} className="text-slate-300" />}
+                {questionnaire.symptoms_polyuria === false ? (
+                  <CheckCircle2 size={20} />
+                ) : (
+                  <Circle size={20} className="text-slate-300" />
+                )}
                 <span>ទេ (No)</span>
               </button>
             </div>
@@ -201,26 +296,40 @@ export function DiabetesQuestionsScreen() {
             <p className="text-base text-slate-800 font-bold leading-relaxed mb-1">
               ៥. តើអ្នកឧស្សាហ៍ស្រេកទឹកខ្លាំង និងស្ងួតកជាប្រចាំខុសពីធម្មតាដែរឬទេ?
             </p>
-            <p className="text-xs text-slate-400 mb-4">(Do you experience persistent and excessive thirst or dry mouth?)</p>
+            <p className="text-xs text-slate-400 mb-4">
+              (Do you experience persistent and excessive thirst or dry mouth?)
+            </p>
             <div className="grid grid-cols-2 gap-3">
               <button
                 type="button"
                 onClick={() => handleUpdate("symptoms_polydipsia", true)}
                 className={`py-3 rounded-xl border-2 flex items-center justify-center gap-2 font-bold transition-all ${
-                  questionnaire.symptoms_polydipsia === true ? "bg-rose-50 border-rose-500 text-rose-700" : "bg-slate-50 border-slate-200 text-slate-600"
+                  questionnaire.symptoms_polydipsia === true
+                    ? "bg-rose-50 border-rose-500 text-rose-700"
+                    : "bg-slate-50 border-slate-200 text-slate-600"
                 }`}
               >
-                {questionnaire.symptoms_polydipsia === true ? <CheckCircle2 size={20} /> : <Circle size={20} className="text-slate-300" />}
+                {questionnaire.symptoms_polydipsia === true ? (
+                  <CheckCircle2 size={20} />
+                ) : (
+                  <Circle size={20} className="text-slate-300" />
+                )}
                 <span>បាទ/ចាស (Yes)</span>
               </button>
               <button
                 type="button"
                 onClick={() => handleUpdate("symptoms_polydipsia", false)}
                 className={`py-3 rounded-xl border-2 flex items-center justify-center gap-2 font-bold transition-all ${
-                  questionnaire.symptoms_polydipsia === false ? "bg-teal-50 border-teal-600 text-teal-800" : "bg-slate-50 border-slate-200 text-slate-600"
+                  questionnaire.symptoms_polydipsia === false
+                    ? "bg-teal-50 border-teal-600 text-teal-800"
+                    : "bg-slate-50 border-slate-200 text-slate-600"
                 }`}
               >
-                {questionnaire.symptoms_polydipsia === false ? <CheckCircle2 size={20} /> : <Circle size={20} className="text-slate-300" />}
+                {questionnaire.symptoms_polydipsia === false ? (
+                  <CheckCircle2 size={20} />
+                ) : (
+                  <Circle size={20} className="text-slate-300" />
+                )}
                 <span>ទេ (No)</span>
               </button>
             </div>
@@ -229,33 +338,61 @@ export function DiabetesQuestionsScreen() {
           {/* 6. Unexplained Weight Loss */}
           <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
             <p className="text-base text-slate-800 font-bold leading-relaxed mb-1">
-              ៦. តើអ្នកមានការស្រកទម្ងន់លឿនខុសធម្មតាដោយមិនបានតមអាហារ ឬហាត់ប្រាណដែរឬទេ?
+              ៦. តើអ្នកមានការស្រកទម្ងន់លឿនខុសធម្មតាដោយមិនបានតមអាហារ
+              ឬហាត់ប្រាណដែរឬទេ?
             </p>
-            <p className="text-xs text-slate-400 mb-4">(Have you experienced rapid, unexplained weight loss without diet changes?)</p>
+            <p className="text-xs text-slate-400 mb-4">
+              (Have you experienced rapid, unexplained weight loss without diet
+              changes?)
+            </p>
             <div className="grid grid-cols-2 gap-3">
               <button
                 type="button"
-                onClick={() => handleUpdate("symptoms_unexplained_weight_loss", true)}
+                onClick={() =>
+                  handleUpdate("symptoms_unexplained_weight_loss", true)
+                }
                 className={`py-3 rounded-xl border-2 flex items-center justify-center gap-2 font-bold transition-all ${
-                  questionnaire.symptoms_unexplained_weight_loss === true ? "bg-rose-50 border-rose-500 text-rose-700" : "bg-slate-50 border-slate-200 text-slate-600"
+                  questionnaire.symptoms_unexplained_weight_loss === true
+                    ? "bg-rose-50 border-rose-500 text-rose-700"
+                    : "bg-slate-50 border-slate-200 text-slate-600"
                 }`}
               >
-                {questionnaire.symptoms_unexplained_weight_loss === true ? <CheckCircle2 size={20} /> : <Circle size={20} className="text-slate-300" />}
+                {questionnaire.symptoms_unexplained_weight_loss === true ? (
+                  <CheckCircle2 size={20} />
+                ) : (
+                  <Circle size={20} className="text-slate-300" />
+                )}
                 <span>បាទ/ចាស (Yes)</span>
               </button>
               <button
                 type="button"
-                onClick={() => handleUpdate("symptoms_unexplained_weight_loss", false)}
+                onClick={() =>
+                  handleUpdate("symptoms_unexplained_weight_loss", false)
+                }
                 className={`py-3 rounded-xl border-2 flex items-center justify-center gap-2 font-bold transition-all ${
-                  questionnaire.symptoms_unexplained_weight_loss === false ? "bg-teal-50 border-teal-600 text-teal-800" : "bg-slate-50 border-slate-200 text-slate-600"
+                  questionnaire.symptoms_unexplained_weight_loss === false
+                    ? "bg-teal-50 border-teal-600 text-teal-800"
+                    : "bg-slate-50 border-slate-200 text-slate-600"
                 }`}
               >
-                {questionnaire.symptoms_unexplained_weight_loss === false ? <CheckCircle2 size={20} /> : <Circle size={20} className="text-slate-300" />}
+                {questionnaire.symptoms_unexplained_weight_loss === false ? (
+                  <CheckCircle2 size={20} />
+                ) : (
+                  <Circle size={20} className="text-slate-300" />
+                )}
                 <span>ទេ (No)</span>
               </button>
             </div>
           </div>
 
+          {/* Bottom Next Button */}
+          <div className="flex justify-end pt-2">
+            <NextStepButton
+              onClick={goNext}
+              disabled={!isComplete}
+              className="px-8 py-3"
+            />
+          </div>
         </div>
       </div>
     </div>

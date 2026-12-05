@@ -395,7 +395,7 @@ export function ResultScreen() {
         let res: any;
 
         res = await apiService(
-          `/kch-api/api/v1/assessment/records/${recordId}`,
+          `/kch-api/api/v1/patient-records/${recordId}`,
           "GET",
         );
 

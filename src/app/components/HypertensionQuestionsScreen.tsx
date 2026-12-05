@@ -1,6 +1,7 @@
 import { useNavigate } from "react-router";
-import { ArrowLeft, ArrowRight, CheckCircle2, Circle, HeartPulse } from "lucide-react";
+import { ArrowLeft, CheckCircle2, Circle, HeartPulse } from "lucide-react";
 import { useCheckupStore } from "../../stores/useCheckupStore";
+import { NextStepButton } from "../components/questionnaire/NextStepButton";
 
 export function HypertensionQuestionsScreen() {
   const navigate = useNavigate();
@@ -25,11 +26,14 @@ export function HypertensionQuestionsScreen() {
     questionnaire.alcohol_use,
   ].filter((v) => v !== undefined).length;
 
+  const goNext = () => navigate("/questions/diabetes");
+
   return (
     <div className="flex flex-col h-full bg-slate-50 pt-8 font-['Noto_Sans_Khmer',sans-serif]">
       {/* Navigation Header */}
       <div className="absolute top-4 left-6 z-10 flex justify-between items-center w-[calc(100%-3rem)] bg-white/90 backdrop-blur py-2.5 px-4 rounded-xl shadow-sm border border-slate-100">
         <button
+          type="button"
           onClick={() => navigate("/questions/personal")}
           className="flex items-center space-x-2 text-teal-800 font-bold active:scale-95 transition-transform"
         >
@@ -43,16 +47,7 @@ export function HypertensionQuestionsScreen() {
           <span className="text-slate-300">—</span>
           <span className="bg-slate-200 text-slate-400 rounded-full w-7 h-7 flex items-center justify-center font-bold text-xs">៣</span>
         </div>
-        <button
-          onClick={() => navigate("/questions/diabetes")}
-          disabled={!isComplete}
-          className={`flex items-center space-x-2 px-6 py-2 rounded-xl shadow-sm font-bold active:scale-95 transition-all text-sm ${
-            isComplete ? "text-white bg-teal-600 hover:bg-teal-700" : "text-slate-400 bg-slate-200 cursor-not-allowed"
-          }`}
-        >
-          <span>បន្ត (Next)</span>
-          <ArrowRight size={20} />
-        </button>
+        <NextStepButton onClick={goNext} disabled={!isComplete} className="py-2" />
       </div>
 
       {/* Screen Title */}
@@ -221,6 +216,11 @@ export function HypertensionQuestionsScreen() {
                 <span>ទេ (No)</span>
               </button>
             </div>
+          </div>
+
+          {/* Bottom Next Button */}
+          <div className="flex justify-end pt-2">
+            <NextStepButton onClick={goNext} disabled={!isComplete} className="px-8 py-3" />
           </div>
 
         </div>
