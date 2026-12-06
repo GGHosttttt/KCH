@@ -45,7 +45,7 @@ export default function PaymentCheckoutPage() {
 
   const patientName =
     searchParams.get("name") || store.user?.fullname || "Walk-in Patient";
-  const fee = parseFloat(searchParams.get("fee") || "2.5");
+  const fee = parseFloat(searchParams.get("fee") || "1");
 
   const [loading, setLoading] = useState(false);
   const [checkingStatus, setCheckingStatus] = useState(false);

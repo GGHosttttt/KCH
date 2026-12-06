@@ -1,53 +1,57 @@
-import { useEffect, useRef, useState } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useNavigate } from "react-router";
 import {
   ArrowLeft,
   ArrowRight,
-  PersonStanding,
-  Scale,
-  Bug,
   Play,
+  Square,
   SkipForward,
   CheckCircle2,
-  X,
-  RotateCcw,
 } from "lucide-react";
 import { motion } from "motion/react";
 import { SCANS, stationCall } from "../../../services/stationApi";
-import { useCheckupStore, type VitalsData } from "../../stores/useCheckupStore";
-import { useStation, type ScanEvent, type ScanKind } from "../hooks/useStation";
+import { useCheckupStore } from "../../stores/useCheckupStore";
+import { useStation } from "../hooks/useStation";
 
-interface DebugEntry {
-  time: string;
-  event: string;
-  payload: unknown;
-}
-
-const fmt = (v: number | null | undefined, dp = 1) =>
-  v == null || Number.isNaN(Number(v)) ? "--" : Number(v).toFixed(dp);
+const GLUCOSE_DURATION_SEC = 30;
 
 export function InstructionScreen() {
   const navigate = useNavigate();
   const station = useStation();
 
   const vitals = useCheckupStore((s) => s.vitals);
-  const stepStatus = useCheckupStore((s) => s.stepStatus);
+  const vitalsStatus = useCheckupStore((s) => s.stepStatus.vitals);
   const updateVitals = useCheckupStore((s) => s.updateVitals);
   const setStepStatus = useCheckupStore((s) => s.setStepStatus);
 
-  const [activePhase, setActivePhase] = useState<"height" | "weight">("height");
-  const [runningMode, setRunningMode] = useState<"both" | ScanKind | null>(
-    null,
+  const vRecord = vitals as Record<string, unknown>;
+  const isFasting = Boolean(vRecord.is_fasting);
+
+  const existingGlucose =
+    (isFasting ? vitals.fpg_mgdl : vitals.rpg_mgdl) ??
+    vitals.fpg_mgdl ??
+    vitals.rpg_mgdl ??
+    (vRecord.glucose_mgdl as number | undefined);
+
+  const [hasStarted, setHasStarted] = useState(
+    Boolean(
+      vitals.spo2_percent != null ||
+      existingGlucose != null ||
+      vitalsStatus === "done" ||
+      vitalsStatus === "skipped",
+    ),
   );
-  const [heightPct, setHeightPct] = useState(0);
-  const [weightPct, setWeightPct] = useState(0);
-  const [statusMsg, setStatusMsg] = useState<string>("");
+  const [running, setRunning] = useState(false);
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const [statusMsg, setStatusMsg] = useState("");
+  const [inputError, setInputError] = useState("");
   const [isError, setIsError] = useState(false);
 
-  // Debug modal state
-  const [debugOpen, setDebugOpen] = useState(false);
-  const [lastRawResponse, setLastRawResponse] = useState<unknown>(null);
-  const [debugLogs, setDebugLogs] = useState<DebugEntry[]>([]);
+  const [values, setValues] = useState({
+    spo2_percent:
+      vitals.spo2_percent != null ? String(vitals.spo2_percent) : "",
+    glucose_mgdl: existingGlucose != null ? String(existingGlucose) : "",
+  });
 
   const alive = useRef(true);
   useEffect(() => {
@@ -57,210 +61,200 @@ export function InstructionScreen() {
     };
   }, []);
 
-  const appendLog = (event: string, payload: unknown) => {
-    const time = new Date().toLocaleTimeString();
-    setDebugLogs((prev) => [{ time, event, payload }, ...prev.slice(0, 29)]);
-  };
-
-  // Stream live station scan events while running
+  // Stream live sensor scan progress if station emits events
   useEffect(() => {
-    if (!station.scan || runningMode == null) return;
-    const scanType = station.scan.scan;
-    if (scanType === "height" || scanType === "weight") {
-      const pct = Math.max(
-        0,
-        Math.min(100, Math.round((station.scan.progress || 0) * 100)),
+    if (!station.scan || !running) return;
+    const pct = Math.round((station.scan.progress || 0) * 100);
+    if (pct > 0) {
+      setElapsedSec(
+        Math.min(
+          GLUCOSE_DURATION_SEC,
+          Math.round((pct / 100) * GLUCOSE_DURATION_SEC),
+        ),
       );
-      if (scanType === "height") setHeightPct(pct);
-      if (scanType === "weight") setWeightPct(pct);
-      if (station.scan.message) setStatusMsg(station.scan.message);
-      appendLog(`station.scan (${scanType})`, station.scan);
     }
-  }, [station.scan, runningMode]);
+    if (station.scan.message) setStatusMsg(station.scan.message);
+  }, [station.scan, running]);
 
-  const heightDone = Boolean(stepStatus.height);
-  const weightDone = Boolean(stepStatus.weight);
-  const allComplete = heightDone && weightDone;
-  const isBusy = runningMode != null;
+  // ~30s timer once started
+  useEffect(() => {
+    if (!running) return;
 
-  const clearFields = (kind: ScanKind) => {
-    const fields = Object.values(SCANS[kind].fields) as (keyof VitalsData)[];
-    const empty: Partial<VitalsData> = {};
-    for (const f of fields) empty[f] = undefined;
-    updateVitals(empty);
+    const timer = setInterval(() => {
+      setElapsedSec((prev) => {
+        if (prev >= GLUCOSE_DURATION_SEC) return GLUCOSE_DURATION_SEC;
+        return prev + 1;
+      });
+    }, 1000);
+
+    return () => clearInterval(timer);
+  }, [running]);
+
+  const handleToggleFasting = (nextFasting: boolean) => {
+    updateVitals({ is_fasting: nextFasting } as Record<string, unknown>);
   };
 
-  const executeSingleScan = async (kind: ScanKind): Promise<boolean> => {
-    const spec = SCANS[kind];
-    setActivePhase(kind);
-    if (kind === "height") setHeightPct(0);
-    if (kind === "weight") setWeightPct(0);
+  const handleStart = async () => {
+    if (running) return;
+    setHasStarted(true);
+    setRunning(true);
+    setElapsedSec(0);
+    setInputError("");
+    setIsError(false);
+    setStatusMsg(`កំពុងអានទិន្នន័យពីសេនស័រ... (0s / ${GLUCOSE_DURATION_SEC}s)`);
 
-    setStepStatus(kind, null);
-    clearFields(kind);
-    appendLog(`POST ${spec.url} (start)`, { kind });
+    const url = SCANS.vitals?.url ?? "/api/vitals/start";
 
     try {
-      const res = await stationCall("POST", spec.url);
-      setLastRawResponse(res);
-      appendLog(`POST ${spec.url} (response)`, res);
+      const r = await stationCall("POST", url);
+      if (!alive.current) return;
 
-      if (!alive.current) return false;
-
-      const ok = Boolean(res.ok && res.json?.ok && res.json?.result);
-      if (ok) {
-        const mapped: Partial<VitalsData> = {};
-        for (const [fromKey, toKey] of Object.entries(spec.fields)) {
-          mapped[toKey as keyof VitalsData] =
-            res.json.result[fromKey] ?? undefined;
+      if (r.ok && r.json?.result) {
+        const resObj = r.json.result;
+        const nextSpo2 = resObj.spo2_percent ?? resObj.spo2;
+        const nextHr = resObj.heart_rate_bpm ?? resObj.heartRate;
+        if (typeof nextHr === "number") {
+          updateVitals({ heart_rate_bpm: nextHr });
         }
-        updateVitals(mapped);
-        setStepStatus(kind, "done");
-        if (kind === "height") setHeightPct(100);
-        if (kind === "weight") setWeightPct(100);
-        return true;
+        const nextGlucose =
+          resObj.glucose_mgdl ??
+          resObj.glucose ??
+          (isFasting ? resObj.fpg_mgdl : resObj.rpg_mgdl) ??
+          resObj.fpg_mgdl ??
+          resObj.rpg_mgdl;
+
+        setValues((prev) => ({
+          spo2_percent: nextSpo2 != null ? String(nextSpo2) : prev.spo2_percent,
+          glucose_mgdl:
+            nextGlucose != null ? String(nextGlucose) : prev.glucose_mgdl,
+        }));
       }
 
-      setIsError(true);
-      setStatusMsg(
-        res.json?.message ||
-          res.json?.error ||
-          (kind === "height" ? "Height scan failed" : "Weight scan failed"),
-      );
-      return false;
-    } catch (err) {
-      if (!alive.current) return false;
-      setIsError(true);
-      setStatusMsg(`Connection error reading ${kind} sensor`);
-      appendLog(`POST ${spec.url} (error)`, String(err));
-      return false;
-    }
-  };
-
-  // Start both height and weight together while user stands on the scale under the height sensor
-  const handleStartBoth = async () => {
-    if (isBusy) return;
-    setRunningMode("both");
-    setIsError(false);
-    setHeightPct(0);
-    setWeightPct(0);
-    setStatusMsg(
-      "កំពុងវាស់កម្ពស់ និងទម្ងន់... សូមឈរឱ្យត្រង់ និងនឹងលើជញ្ជីង (Measuring height & weight...)",
-    );
-
-    try {
-      // The ESP32 runs one scan at a time ("A scan is already running" -> 409),
-      // so run height first, then weight, instead of in parallel.
-      const hOk = await executeSingleScan("height");
-      if (!alive.current) return;
-      const wOk = await executeSingleScan("weight");
-
-      if (!alive.current) return;
-
-      if (hOk && wOk) {
-        setIsError(false);
+      if (!r.ok) {
         setStatusMsg(
-          "វាស់កម្ពស់ និងទម្ងន់បានជោគជ័យ — សូមចុចបន្ត (Height & Weight complete)",
+          r.json?.message ||
+            r.json?.error ||
+            "Sensor not returning data — enter SpO2 & Glucose manually below",
         );
-        setTimeout(() => {
-          const latest = useCheckupStore.getState().stepStatus;
-          if (latest.height && latest.weight && alive.current) {
-            navigate("/instructions/2");
-          }
-        }, 1200);
-      } else if (hOk || wOk) {
+      } else {
         setStatusMsg(
-          hOk
-            ? "កម្ពស់រួចរាល់ — សូមពិនិត្យ ឬវាស់ទម្ងន់ម្តងទៀត (Check Weight)"
-            : "ទម្ងន់រួចរាល់ — សូមពិនិត្យ ឬវាស់កម្ពស់ម្តងទៀត (Check Height)",
+          "Scan finished/active — verify or enter SpO2 & Glucose below",
         );
       }
+      station.refresh();
+    } catch {
+      if (!alive.current) return;
+      setIsError(true);
+      setStatusMsg("Sensor unreachable — enter SpO2 & Glucose manually below");
     } finally {
-      if (alive.current) setRunningMode(null);
+      if (alive.current) setRunning(false);
     }
   };
 
-  // Single scan fallback / retry for either height or weight
-  const handleRunSingle = async (kind: ScanKind) => {
-    if (isBusy) return;
-    setRunningMode(kind);
-    setIsError(false);
-    setStatusMsg(
-      kind === "height"
-        ? "កំពុងវាស់កម្ពស់... សូមឈរឱ្យត្រង់ (Measuring height...)"
-        : "កំពុងថ្លឹងទម្ងន់... សូមឈរឱ្យនឹង (Measuring weight...)",
-    );
-
+  const handleStop = async () => {
+    setRunning(false);
     try {
-      const ok = await executeSingleScan(kind);
-      if (!alive.current || !ok) return;
-
-      setIsError(false);
-      setStatusMsg(
-        kind === "height"
-          ? "វាស់កម្ពស់បានជោគជ័យ (Height complete)"
-          : "ថ្លឹងទម្ងន់បានជោគជ័យ (Weight complete)",
-      );
-
-      const latest = useCheckupStore.getState().stepStatus;
-      if (latest.height && latest.weight) {
-        setTimeout(() => {
-          const cur = useCheckupStore.getState().stepStatus;
-          if (cur.height && cur.weight && alive.current) {
-            navigate("/instructions/2");
-          }
-        }, 1200);
-      }
-    } finally {
-      if (alive.current) setRunningMode(null);
+      await stationCall("POST", "/api/vitals/stop");
+      station.refresh();
+    } catch {
+      // ignore stop errors when offline
     }
   };
 
-  const skipScan = (kind: ScanKind) => {
-    if (isBusy) return;
-    clearFields(kind);
+  const parseNumOrNull = (raw: string): number | null => {
+    const trimmed = raw.trim();
+    if (trimmed === "") return null;
+    const n = Number(trimmed);
+    return Number.isFinite(n) ? n : Number.NaN;
+  };
+
+  const validateAndBuildVitals = () => {
+    const spo2 = parseNumOrNull(values.spo2_percent);
+    const glucose = parseNumOrNull(values.glucose_mgdl);
+
+    if ([spo2, glucose].some((v) => v !== null && Number.isNaN(v))) {
+      setInputError("Please enter valid numeric values");
+      return null;
+    }
+
+    if (spo2 !== null && (spo2 < 50 || spo2 > 100)) {
+      setInputError("SpO2 must be between 50% and 100%");
+      return null;
+    }
+
+    if (glucose !== null && (glucose < 20 || glucose > 600)) {
+      setInputError("Glucose must be between 20 and 600 mg/dL");
+      return null;
+    }
+
+    setInputError("");
+
+    const fpgVal = glucose !== null && isFasting ? glucose : undefined;
+    const rpgVal = glucose !== null && !isFasting ? glucose : undefined;
+
+    return {
+      spo2_percent: spo2 ?? undefined,
+      is_fasting: isFasting,
+      fpg_mgdl: fpgVal,
+      rpg_mgdl: rpgVal,
+      glucose_mgdl: glucose ?? undefined,
+    };
+  };
+
+  const handleSaveInputs = () => {
+    const built = validateAndBuildVitals();
+    if (!built) return;
+
+    updateVitals(built as Record<string, unknown>);
+    setStepStatus("vitals", "done");
     setIsError(false);
-    if (kind === "height") setHeightPct(100);
-    if (kind === "weight") setWeightPct(100);
-    setStepStatus(kind, "skipped");
     setStatusMsg(
-      kind === "height"
-        ? "បានរំលងការវាស់កម្ពស់ (Height skipped)"
-        : "បានរំលងការថ្លឹងទម្ងន់ (Weight skipped)",
+      `បានរក្សាទុក SpO2 និង ${isFasting ? "FPG" : "RPG"} — សូមចុចបន្ត (Saved)`,
     );
-    appendLog("skipScan", { kind });
-
-    if (kind === "height" && !useCheckupStore.getState().stepStatus.weight) {
-      setActivePhase("weight");
-    }
   };
 
-  const liveEvent: ScanEvent | null = station.scan ?? null;
+  const handleSkip = () => {
+    if (running) return;
+    setValues({
+      spo2_percent: "",
+      glucose_mgdl: "",
+    });
+    setInputError("");
+    setIsError(false);
+    updateVitals({
+      spo2_percent: undefined,
+      rpg_mgdl: undefined,
+      fpg_mgdl: undefined,
+      glucose_mgdl: undefined,
+    } as Record<string, unknown>);
+    setStepStatus("vitals", "skipped");
+    navigate("/instructions/2");
+  };
 
-  const displayHeight =
-    (runningMode === "both" || runningMode === "height") &&
-    liveEvent?.scan === "height" &&
-    liveEvent.live != null
-      ? liveEvent.live
-      : vitals.height_cm;
+  const handleNext = () => {
+    if (vitalsStatus !== "done" && vitalsStatus !== "skipped") {
+      const built = validateAndBuildVitals();
+      if (!built) {
+        setHasStarted(true);
+        return;
+      }
+      updateVitals(built as Record<string, unknown>);
+      setStepStatus("vitals", "done");
+    }
+    navigate("/instructions/2");
+  };
 
-  const displayWeight =
-    (runningMode === "both" || runningMode === "weight") &&
-    liveEvent?.scan === "weight" &&
-    liveEvent.live != null
-      ? liveEvent.live
-      : vitals.weight_kg;
-
-  const overallProgress = allComplete
+  const isComplete = vitalsStatus === "done" || vitalsStatus === "skipped";
+  const progressPct = isComplete
     ? 100
-    : Math.round(
-        ((heightDone ? 100 : heightPct) + (weightDone ? 100 : weightPct)) / 2,
-      );
+    : Math.min(100, Math.round((elapsedSec / GLUCOSE_DURATION_SEC) * 100));
 
-  const footerText = allComplete
-    ? "កម្ពស់ និងទម្ងន់រួចរាល់ — សូមចុចបន្ត (Complete — please click Next)"
-    : statusMsg ||
-      "ឈរលើជញ្ជីងក្រោមសេនស័រកម្ពស់ ហើយចុច 'ចាប់ផ្តើមវាស់ទាំងពីរ (Start Both)'";
+  const footerText = isComplete
+    ? "ការអានទិន្នន័យបានបញ្ចប់ (Complete) — សូមចុចបន្ត (Please click Next)"
+    : running
+      ? `កំពុងដំណើរការអានទិន្នន័យពីសេនស័រ... ${elapsedSec}s / ${GLUCOSE_DURATION_SEC}s (${progressPct}%)`
+      : statusMsg ||
+        "ចុច 'ចាប់ផ្តើម (Start 30s)' ដើម្បីចាប់ផ្តើម និងបញ្ចូល SpO2 / Glucose";
 
   return (
     <div className="flex flex-col h-full bg-slate-50 relative font-['Noto_Sans_Khmer',sans-serif]">
@@ -269,10 +263,10 @@ export function InstructionScreen() {
         <button
           type="button"
           onClick={() => navigate("/handwash")}
-          disabled={isBusy}
-          className="flex items-center space-x-2 text-teal-800 bg-white/90 backdrop-blur px-4 py-2 rounded-lg shadow-sm font-bold active:scale-95 transition-transform disabled:opacity-50"
+          disabled={running}
+          className="flex items-center space-x-2 text-teal-800 bg-white/80 backdrop-blur px-4 py-2 rounded-lg shadow-sm font-bold active:scale-95 transition-transform disabled:opacity-50"
         >
-          <ArrowLeft size={22} />
+          <ArrowLeft size={24} />
           <span>ត្រឡប់ក្រោយ</span>
         </button>
 
@@ -291,226 +285,269 @@ export function InstructionScreen() {
           </span>
         </div>
 
-        <div className="flex items-center gap-2">
-          {/* <button
-            type="button"
-            onClick={() => setDebugOpen(true)}
-            className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 text-xs font-bold shadow-sm active:scale-95 transition-all"
-            title="Verify height & weight telemetry"
-          >
-            <Bug size={16} />
-            <span>Debug Data</span>
-          </button> */}
-
-          <button
-            type="button"
-            onClick={() => navigate("/instructions/2")}
-            disabled={!allComplete || isBusy}
-            className={`flex items-center space-x-2 px-6 py-2 rounded-lg shadow-sm font-bold transition-all min-w-[175px] justify-center ${
-              allComplete && !isBusy
-                ? "text-white bg-teal-600 hover:bg-teal-700 active:scale-95 animate-pulse"
-                : "text-slate-400 bg-slate-300 cursor-not-allowed opacity-80"
-            }`}
-          >
-            <span>បន្តទៅមុខ (Next)</span>
-            <ArrowRight size={22} />
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={handleNext}
+          disabled={(!hasStarted && !isComplete) || running}
+          className={`flex items-center space-x-2 px-6 py-2 rounded-lg shadow-sm font-bold transition-all min-w-[175px] justify-center ${
+            (hasStarted || isComplete) && !running
+              ? "text-white bg-teal-600 hover:bg-teal-700 active:scale-95 animate-pulse"
+              : "text-slate-400 bg-slate-300 cursor-not-allowed opacity-80"
+          }`}
+        >
+          <span>បន្តទៅមុខ (Next)</span>
+          <ArrowRight size={22} />
+        </button>
       </div>
 
       {/* Header */}
       <div className="pt-24 pb-4 px-8 text-center bg-white shadow-sm z-0">
-        <h1 className="font-['Moul'] text-3xl text-teal-900 mb-1.5">
+        <h1 className="font-['Moul'] text-3xl text-teal-900 mb-2">
           ការណែនាំអំពីរបៀបវាស់វែងសុខភាព
         </h1>
-        <p className="text-lg text-slate-500">
-          Instructions for Health Measurements — Step 1 of 3 (Height &amp;
-          Weight Together)
+        <p className="text-xl text-slate-500">
+          Instructions for Health Measurements — Step 1 of 3 (Glucose &amp;
+          SpO2)
         </p>
       </div>
 
       {/* Single Center Card */}
       <div className="flex-1 p-6 flex items-center justify-center overflow-y-auto">
         <motion.div
-          className="bg-white rounded-3xl shadow-xl border-2 border-teal-100 p-7 sm:p-9 flex flex-col items-center text-center max-w-lg w-full relative overflow-hidden"
+          className="bg-white rounded-3xl shadow-xl border-2 border-blue-100 p-7 sm:p-9 flex flex-col items-center text-center max-w-xl w-full relative overflow-hidden"
           initial={{ opacity: 0, scale: 0.95 }}
           animate={{ opacity: 1, scale: 1 }}
-          transition={{ duration: 0.35 }}
+          transition={{ duration: 0.4 }}
         >
-          {/* Outer pulse rings */}
+          {/* Outer glow pulse rings */}
           <motion.div
-            className="absolute w-56 h-56 rounded-full border-4 border-teal-200 pointer-events-none"
-            animate={
-              isBusy
-                ? { scale: [1, 1.15, 1], opacity: [0.7, 0.25, 0.7] }
-                : { scale: [1, 1.08, 1], opacity: [0.45, 0.15, 0.45] }
-            }
-            transition={{ duration: 2.2, repeat: Infinity, ease: "easeInOut" }}
+            className="absolute w-56 h-56 rounded-full border-4 border-blue-200 pointer-events-none"
+            animate={{ scale: [1, 1.12, 1], opacity: [0.6, 0.2, 0.6] }}
+            transition={{ duration: 1.6, repeat: Infinity, ease: "easeInOut" }}
           />
           <motion.div
-            className="absolute w-44 h-44 rounded-full border-4 border-teal-300 pointer-events-none"
-            animate={
-              isBusy
-                ? { scale: [1.15, 1, 1.15], opacity: [0.25, 0.7, 0.25] }
-                : { scale: [1.08, 1, 1.08], opacity: [0.15, 0.45, 0.15] }
-            }
-            transition={{ duration: 2.2, repeat: Infinity, ease: "easeInOut" }}
+            className="absolute w-44 h-44 rounded-full border-4 border-blue-300 pointer-events-none"
+            animate={{ scale: [1.12, 1, 1.12], opacity: [0.2, 0.7, 0.2] }}
+            transition={{ duration: 1.6, repeat: Infinity, ease: "easeInOut" }}
           />
 
-          {/* Visual Preview Toggle (Height Sensor vs Weight Scale) */}
-          <div className="flex items-center gap-2 bg-slate-100 p-1 rounded-2xl mb-4 relative z-10">
-            <button
-              type="button"
-              disabled={isBusy}
-              onClick={() => setActivePhase("height")}
-              className={`px-3.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all ${
-                activePhase === "height"
-                  ? "bg-teal-600 text-white shadow-sm"
-                  : "text-slate-600 hover:bg-white"
-              }`}
+          {/* Finger + Sensor illustration */}
+          <div className="w-32 h-32 bg-blue-50 rounded-full flex items-center justify-center mb-4 shadow-inner relative z-10">
+            <svg
+              viewBox="0 0 80 80"
+              width="68"
+              height="68"
+              fill="none"
+              xmlns="http://www.w3.org/2000/svg"
             >
-              {heightDone && <CheckCircle2 size={14} />}
-              <span>១. កម្ពស់ (Height)</span>
-            </button>
-            <button
-              type="button"
-              disabled={isBusy}
-              onClick={() => setActivePhase("weight")}
-              className={`px-3.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all ${
-                activePhase === "weight"
-                  ? "bg-teal-600 text-white shadow-sm"
-                  : "text-slate-600 hover:bg-white"
-              }`}
-            >
-              {weightDone && <CheckCircle2 size={14} />}
-              <span>២. ទម្ងន់ (Weight)</span>
-            </button>
+              <ellipse
+                cx="40"
+                cy="62"
+                rx="24"
+                ry="10"
+                fill="#93C5FD"
+                opacity="0.8"
+              />
+              <motion.ellipse
+                cx="40"
+                cy="62"
+                rx="14"
+                ry="6"
+                fill="#3B82F6"
+                opacity="0.6"
+              />
+              <ellipse
+                cx="40"
+                cy="62"
+                rx="8"
+                ry="4"
+                fill="#60A5FA"
+                opacity="0.9"
+              />
+              <rect
+                x="30"
+                y="20"
+                width="20"
+                height="42"
+                rx="10"
+                fill="#FBBF99"
+              />
+              <ellipse cx="40" cy="20" rx="10" ry="10" fill="#FBBF99" />
+              <rect
+                x="33"
+                y="22"
+                width="14"
+                height="10"
+                rx="6"
+                fill="#FDE68A"
+                opacity="0.7"
+              />
+            </svg>
+            <motion.div
+              className="absolute w-16 h-16 bg-blue-400 rounded-full blur-2xl opacity-30"
+              animate={{ scale: [1, 1.6, 1], opacity: [0.2, 0.5, 0.2] }}
+              transition={{ duration: 1.4, repeat: Infinity }}
+            />
           </div>
 
-          {/* Center Icon + Ultrasonic / Scale Animation */}
-          <div className="w-28 h-28 bg-teal-50 rounded-full flex items-center justify-center mb-4 shadow-inner relative z-10">
-            {activePhase === "height" ? (
-              <>
-                <PersonStanding size={60} className="text-teal-600" />
-                <motion.div
-                  className="absolute -top-2 w-14 h-3 bg-teal-400 rounded-full opacity-60"
-                  animate={{ y: [0, 12, 0], opacity: [0.6, 0.2, 0.6] }}
-                  transition={{ duration: 1.8, repeat: Infinity }}
-                />
-                <div className="absolute -bottom-3 w-24 h-4 bg-slate-300 rounded-md opacity-60" />
-              </>
-            ) : (
-              <>
-                <Scale size={56} className="text-teal-600" />
-                <div className="absolute -bottom-3 w-24 h-4 bg-teal-200 rounded-md opacity-80" />
-              </>
-            )}
-          </div>
-
-          <h3 className="font-['Moul'] text-2xl text-teal-900 mb-1 z-10 leading-relaxed">
-            ១. ឈរត្រង់លើជញ្ជីង
+          <h3 className="font-['Moul'] text-2xl sm:text-3xl text-teal-900 mb-1.5 z-10 leading-relaxed">
+            ១. ដាក់ចុងម្រាមដៃ
           </h3>
-          <p className="text-sm sm:text-base text-teal-700 font-bold mb-2 z-10">
-            វាស់កម្ពស់ និងទម្ងន់ព្រមគ្នា (Stand straight on scale under height
-            sensor)
+          <p className="text-lg sm:text-xl text-blue-700 font-bold mb-1 z-10">
+            លើឧបករណ៍វាស់ជាតិស្ករ និង SpO2 (មិនចាក់ម្ជុល)
+          </p>
+          <p className="text-sm text-slate-500 mb-4 z-10">
+            Place fingertip gently on the optical sensor — No needles (
+            {GLUCOSE_DURATION_SEC}s window)
           </p>
 
-          {/* Live / Recorded Both Readouts */}
-          <div className="grid grid-cols-2 gap-3 w-full bg-slate-50 border border-slate-200 rounded-2xl p-3 mb-3 z-10">
-            <div>
-              <span className="text-[11px] font-bold uppercase text-slate-400 block">
-                Height ({stepStatus.height ?? "pending"})
+          {/* Start / Stop / Skip Controls */}
+          <div className="flex items-center gap-2.5 w-full z-10">
+            <button
+              type="button"
+              onClick={handleStart}
+              disabled={running}
+              className="flex-1 py-3 px-4 bg-teal-600 hover:bg-teal-700 active:scale-95 text-white font-bold rounded-2xl shadow-lg shadow-teal-700/20 flex items-center justify-center gap-2 transition-all disabled:opacity-40"
+            >
+              <Play size={18} className="fill-white" />
+              <span>
+                {running
+                  ? `កំពុងអាន (${elapsedSec}s / ${GLUCOSE_DURATION_SEC}s)`
+                  : hasStarted
+                    ? `វាស់ម្តងទៀត (${GLUCOSE_DURATION_SEC}s)`
+                    : `ចាប់ផ្តើម (Start ${GLUCOSE_DURATION_SEC}s)`}
               </span>
-              <span className="text-2xl font-black text-teal-950 tabular-nums">
-                {fmt(displayHeight, 1)}
-                <span className="text-xs font-semibold text-slate-400 ml-1">
-                  cm
-                </span>
-              </span>
-            </div>
-            <div>
-              <span className="text-[11px] font-bold uppercase text-slate-400 block">
-                Weight ({stepStatus.weight ?? "pending"})
-              </span>
-              <span className="text-2xl font-black text-teal-950 tabular-nums">
-                {fmt(displayWeight, 1)}
-                <span className="text-xs font-semibold text-slate-400 ml-1">
-                  kg
-                </span>
-              </span>
-            </div>
+            </button>
+
+            {running && (
+              <button
+                type="button"
+                onClick={handleStop}
+                className="px-4 py-3 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-2xl flex items-center gap-1.5 active:scale-95 transition-all"
+              >
+                <Square size={16} />
+                <span>Stop</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={handleSkip}
+              disabled={running}
+              className="px-4 py-3 bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 font-bold rounded-2xl flex items-center gap-1.5 active:scale-95 transition-all disabled:opacity-40"
+            >
+              <SkipForward size={18} />
+              <span>រំលង</span>
+            </button>
           </div>
 
-          {/* Primary Combined Start Button */}
-          <button
-            type="button"
-            onClick={handleStartBoth}
-            disabled={isBusy}
-            className="w-full py-3.5 px-5 bg-teal-600 hover:bg-teal-700 active:scale-95 text-white font-bold rounded-2xl shadow-lg shadow-teal-700/20 flex items-center justify-center gap-2 transition-all disabled:opacity-40 z-10"
-          >
-            <Play size={18} className="fill-white" />
-            <span>
-              {runningMode === "both"
-                ? `កំពុងវាស់ទាំងពីរ... (${overallProgress}%)`
-                : "ចាប់ផ្តើមវាស់ទាំងពីរ (Start Height & Weight)"}
-            </span>
-          </button>
+          {/* Manual Inputs Shown After User Clicks Start */}
+          {hasStarted && (
+            <div className="w-full mt-4 pt-4 border-t border-slate-200 text-left z-10 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-teal-900">
+                  ស្ថានភាពតមអាហារ (Fasting ≥ 8h):
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => handleToggleFasting(true)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-all ${
+                      isFasting
+                        ? "bg-teal-600 text-white border-teal-600"
+                        : "bg-slate-50 text-slate-600 border-slate-200"
+                    }`}
+                  >
+                    Fasting (FPG)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleToggleFasting(false)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-all ${
+                      !isFasting
+                        ? "bg-amber-600 text-white border-amber-600"
+                        : "bg-slate-50 text-slate-600 border-slate-200"
+                    }`}
+                  >
+                    Non-fasting (RPG)
+                  </button>
+                </div>
+              </div>
 
-          {/* Individual Retry / Skip Row */}
-          <div className="grid grid-cols-2 gap-2 w-full mt-2.5 z-10">
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => handleRunSingle("height")}
-                disabled={isBusy}
-                className="flex-1 py-2 px-2.5 rounded-xl bg-white hover:bg-teal-50 border border-teal-200 text-teal-800 text-xs font-bold active:scale-95 transition-all disabled:opacity-40"
-              >
-                {runningMode === "height"
-                  ? `កម្ពស់ ${heightPct}%`
-                  : "វាស់កម្ពស់"}
-              </button>
-              <button
-                type="button"
-                onClick={() => skipScan("height")}
-                disabled={isBusy}
-                className="py-2 px-2.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-slate-600 text-xs font-bold flex items-center gap-1 active:scale-95 transition-all disabled:opacity-40"
-                title="Skip height"
-              >
-                <SkipForward size={14} />
-                <span>រំលង</span>
-              </button>
-            </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-teal-900">
+                  បញ្ចូលទិន្នន័យ (SpO2 &amp; {isFasting ? "FPG" : "RPG"}):
+                </span>
+                {inputError && (
+                  <span className="text-[11px] font-semibold text-rose-600">
+                    {inputError}
+                  </span>
+                )}
+              </div>
 
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => handleRunSingle("weight")}
-                disabled={isBusy}
-                className="flex-1 py-2 px-2.5 rounded-xl bg-white hover:bg-teal-50 border border-teal-200 text-teal-800 text-xs font-bold active:scale-95 transition-all disabled:opacity-40"
-              >
-                {runningMode === "weight"
-                  ? `ទម្ងន់ ${weightPct}%`
-                  : "ថ្លឹងទម្ងន់"}
-              </button>
-              <button
-                type="button"
-                onClick={() => skipScan("weight")}
-                disabled={isBusy}
-                className="py-2 px-2.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-slate-600 text-xs font-bold flex items-center gap-1 active:scale-95 transition-all disabled:opacity-40"
-                title="Skip weight"
-              >
-                <SkipForward size={14} />
-                <span>រំលង</span>
-              </button>
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                    SpO2 (%)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.1"
+                    inputMode="decimal"
+                    placeholder="98"
+                    value={values.spo2_percent}
+                    onChange={(e) =>
+                      setValues((prev) => ({
+                        ...prev,
+                        spo2_percent: e.target.value,
+                      }))
+                    }
+                    className="w-full px-2.5 py-2 rounded-xl border border-slate-300 bg-slate-50 text-sm font-bold text-slate-900 focus:bg-white focus:border-teal-600 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                    {isFasting
+                      ? "FPG — Fasting Glucose (mg/dL)"
+                      : "RPG — Random Glucose (mg/dL)"}
+                  </label>
+                  <input
+                    type="number"
+                    step="0.1"
+                    inputMode="decimal"
+                    placeholder={isFasting ? "95" : "120"}
+                    value={values.glucose_mgdl}
+                    onChange={(e) =>
+                      setValues((prev) => ({
+                        ...prev,
+                        glucose_mgdl: e.target.value,
+                      }))
+                    }
+                    className="w-full px-2.5 py-2 rounded-xl border border-slate-300 bg-slate-50 text-sm font-bold text-slate-900 focus:bg-white focus:border-teal-600 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end pt-1">
+                <button
+                  type="button"
+                  onClick={handleSaveInputs}
+                  className="px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold flex items-center gap-1.5 active:scale-95 transition-all"
+                >
+                  <CheckCircle2 size={14} />
+                  <span>រក្សាទុក (Save)</span>
+                </button>
+              </div>
             </div>
-          </div>
+          )}
         </motion.div>
       </div>
 
-      {/* Footer Sensor Progress Bar */}
+      {/* Footer Sensor Status */}
       <div
         className={`py-4 px-8 flex items-center justify-center space-x-4 shadow-[0_-4px_10px_rgba(0,0,0,0.1)] transition-colors duration-500 z-10 ${
-          allComplete
+          isComplete
             ? "bg-teal-700 text-white"
             : isError
               ? "bg-rose-800 text-white"
@@ -536,11 +573,11 @@ export function InstructionScreen() {
               strokeWidth="3"
               fill="transparent"
               strokeDasharray={2 * Math.PI * 14}
-              strokeDashoffset={2 * Math.PI * 14 * (1 - overallProgress / 100)}
+              strokeDashoffset={2 * Math.PI * 14 * (1 - progressPct / 100)}
               className="transition-all duration-150"
             />
           </svg>
-          {allComplete && (
+          {isComplete && (
             <span className="absolute inset-0 flex items-center justify-center font-bold text-[10px]">
               ✓
             </span>
@@ -548,108 +585,6 @@ export function InstructionScreen() {
         </div>
         <span className="text-base sm:text-lg font-bold">{footerText}</span>
       </div>
-
-      {/* Debug Verification Modal */}
-      {debugOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4 font-mono text-xs">
-          <div className="bg-slate-900 text-slate-100 border border-slate-700 rounded-2xl max-w-2xl w-full max-h-[85vh] flex flex-col shadow-2xl overflow-hidden">
-            <div className="px-5 py-3.5 bg-slate-800 border-b border-slate-700 flex items-center justify-between">
-              <div className="flex items-center gap-2 text-amber-300 font-bold">
-                <Bug size={16} />
-                <span>Height &amp; Weight Verification Modal</span>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDebugLogs([]);
-                    setLastRawResponse(null);
-                  }}
-                  className="px-2.5 py-1 rounded bg-slate-700 hover:bg-slate-600 text-slate-200 flex items-center gap-1"
-                >
-                  <RotateCcw size={13} />
-                  <span>Clear</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setDebugOpen(false)}
-                  className="p-1 rounded bg-slate-700 hover:bg-rose-600 text-white"
-                >
-                  <X size={16} />
-                </button>
-              </div>
-            </div>
-
-            <div className="p-5 overflow-y-auto space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="bg-slate-950 border border-slate-800 rounded-xl p-3">
-                  <p className="text-teal-400 font-bold mb-1.5">
-                    1. Station &amp; Vitals Store
-                  </p>
-                  <pre className="text-[11px] text-slate-300 overflow-x-auto">
-                    {JSON.stringify(
-                      {
-                        reachable: station.reachable,
-                        deviceOnline: station.st?.device?.online ?? null,
-                        runningMode,
-                        heightPct,
-                        weightPct,
-                        stepStatus,
-                        vitals: {
-                          height_cm: vitals.height_cm,
-                          weight_kg: vitals.weight_kg,
-                        },
-                      },
-                      null,
-                      2,
-                    )}
-                  </pre>
-                </div>
-
-                <div className="bg-slate-950 border border-slate-800 rounded-xl p-3">
-                  <p className="text-amber-300 font-bold mb-1.5">
-                    2. Last API Response
-                  </p>
-                  <pre className="text-[11px] text-emerald-300 overflow-x-auto max-h-44">
-                    {JSON.stringify(lastRawResponse ?? null, null, 2)}
-                  </pre>
-                </div>
-              </div>
-
-              <div className="bg-slate-950 border border-slate-800 rounded-xl p-3">
-                <p className="text-sky-400 font-bold mb-2">
-                  3. Live Telemetry &amp; Call Log ({debugLogs.length})
-                </p>
-                {debugLogs.length === 0 ? (
-                  <p className="text-slate-500">
-                    No sensor events logged yet. Click Start Height &amp; Weight
-                    to verify both sensors.
-                  </p>
-                ) : (
-                  <div className="space-y-2 max-h-56 overflow-y-auto">
-                    {debugLogs.map((entry, idx) => (
-                      <div
-                        key={`${entry.time}-${idx}`}
-                        className="border-b border-slate-800/80 pb-2 last:border-b-0"
-                      >
-                        <div className="text-[11px] text-slate-400">
-                          [{entry.time}]{" "}
-                          <span className="text-amber-300 font-bold">
-                            {entry.event}
-                          </span>
-                        </div>
-                        <pre className="text-[11px] text-slate-300 overflow-x-auto mt-0.5">
-                          {JSON.stringify(entry.payload, null, 2)}
-                        </pre>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

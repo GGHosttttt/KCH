@@ -16,15 +16,26 @@ export function DiabetesQuestionsScreen() {
   useScrollToTop(scrollContainerRef);
 
   const navigate = useNavigate();
-  const { questionnaire, updateQuestionnaire } = useCheckupStore();
+  const { questionnaire, updateQuestionnaire, updateVitals } =
+    useCheckupStore();
+
+  const qState = questionnaire as Record<string, unknown>;
+  const isFastingAnswer = qState.is_fasting as boolean | undefined;
+
   const goNext = () => {
     if (scrollContainerRef.current) {
       scrollContainerRef.current.scrollTop = 0;
     }
     navigate("/handwash");
   };
-  const handleUpdate = (field: string, value: any) => {
-    updateQuestionnaire({ [field]: value });
+
+  const handleUpdate = (field: string, value: unknown) => {
+    updateQuestionnaire({ [field]: value } as Record<string, unknown>);
+  };
+
+  const handleFastingUpdate = (value: boolean) => {
+    updateQuestionnaire({ is_fasting: value } as Record<string, unknown>);
+    updateVitals({ is_fasting: value } as Record<string, unknown>);
   };
 
   const isComplete =
@@ -33,7 +44,8 @@ export function DiabetesQuestionsScreen() {
     questionnaire.family_history_diabetes_or_kidney !== undefined &&
     questionnaire.symptoms_polyuria !== undefined &&
     questionnaire.symptoms_polydipsia !== undefined &&
-    questionnaire.symptoms_unexplained_weight_loss !== undefined;
+    questionnaire.symptoms_unexplained_weight_loss !== undefined &&
+    isFastingAnswer !== undefined;
 
   const answeredCount = [
     questionnaire.known_diabetes,
@@ -42,6 +54,7 @@ export function DiabetesQuestionsScreen() {
     questionnaire.symptoms_polyuria,
     questionnaire.symptoms_polydipsia,
     questionnaire.symptoms_unexplained_weight_loss,
+    isFastingAnswer,
   ].filter((v) => v !== undefined).length;
 
   return (
@@ -49,6 +62,7 @@ export function DiabetesQuestionsScreen() {
       {/* Navigation Header */}
       <div className="absolute top-4 left-6 z-10 flex justify-between items-center w-[calc(100%-3rem)] bg-white/90 backdrop-blur py-2.5 px-4 rounded-xl shadow-sm border border-slate-100">
         <button
+          type="button"
           onClick={() => navigate("/questions/hypertension")}
           className="flex items-center space-x-2 text-teal-800 font-bold active:scale-95 transition-transform"
         >
@@ -69,8 +83,8 @@ export function DiabetesQuestionsScreen() {
           </span>
         </div>
         <button
-          onClick={() => navigate("/handwash")}
-          // onClick={() => navigate("/payment")}
+          type="button"
+          onClick={goNext}
           disabled={!isComplete}
           className={`flex items-center space-x-2 px-6 py-2 rounded-xl shadow-sm font-bold active:scale-95 transition-all text-sm ${
             isComplete
@@ -94,7 +108,7 @@ export function DiabetesQuestionsScreen() {
               ការវាយតម្លៃជំងឺទឹកនោមផ្អែម
             </h1>
             <p className="text-sm text-slate-500">
-              Diabetes & Osmotic Symptoms Assessment ({answeredCount}/6
+              Diabetes &amp; Osmotic Symptoms Assessment ({answeredCount}/7
               answered)
             </p>
           </div>
@@ -381,6 +395,51 @@ export function DiabetesQuestionsScreen() {
                   <Circle size={20} className="text-slate-300" />
                 )}
                 <span>ទេ (No)</span>
+              </button>
+            </div>
+          </div>
+
+          {/* 7. Fasting Status (>= 8 Hours) */}
+          <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
+            <p className="text-base text-slate-800 font-bold leading-relaxed mb-1">
+              ៧. តើអ្នកបានតមអាហារ និងភេសជ្ជៈមានជាតិផ្អែម (លើកលែងតែទឹកធម្មតា)
+              យ៉ាងហោចណាស់ ៨ ម៉ោងមុនពេលពិនិត្យដែរឬទេ?
+            </p>
+            <p className="text-xs text-slate-400 mb-4">
+              (Have you fasted for at least 8 hours before testing?)
+            </p>
+            <div className="grid grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={() => handleFastingUpdate(true)}
+                className={`py-3 rounded-xl border-2 flex items-center justify-center gap-2 font-bold transition-all ${
+                  isFastingAnswer === true
+                    ? "bg-teal-50 border-teal-600 text-teal-800"
+                    : "bg-slate-50 border-slate-200 text-slate-600"
+                }`}
+              >
+                {isFastingAnswer === true ? (
+                  <CheckCircle2 size={20} />
+                ) : (
+                  <Circle size={20} className="text-slate-300" />
+                )}
+                <span>បានតម ≥ ៨ ម៉ោង (Fasting)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleFastingUpdate(false)}
+                className={`py-3 rounded-xl border-2 flex items-center justify-center gap-2 font-bold transition-all ${
+                  isFastingAnswer === false
+                    ? "bg-amber-50 border-amber-500 text-amber-800"
+                    : "bg-slate-50 border-slate-200 text-slate-600"
+                }`}
+              >
+                {isFastingAnswer === false ? (
+                  <CheckCircle2 size={20} />
+                ) : (
+                  <Circle size={20} className="text-slate-300" />
+                )}
+                <span>មិនបានតម (Non-fasting)</span>
               </button>
             </div>
           </div>

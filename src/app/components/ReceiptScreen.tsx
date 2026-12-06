@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef } from "react";
+import { useEffect, useState, useRef, useCallback } from "react";
 import { useNavigate, useSearchParams, useLocation } from "react-router-dom";
 import {
   ArrowLeft,
@@ -13,6 +13,12 @@ import QRCode from "qrcode";
 import apiService from "../../../services/apiService";
 import { useCheckupStore } from "../../stores/useCheckupStore";
 import voiceGuide from "../../../services/voiceGuide";
+import {
+  getBpTheme,
+  getGlucoseTheme,
+  getBmiTheme,
+  getCvdTheme,
+} from "../../utils/screeningCategories";
 
 interface ScreeningRecordDetail {
   id: string;
@@ -40,126 +46,6 @@ interface ScreeningRecordDetail {
     workout_recommendation: string | null;
     notes: string[];
   };
-}
-
-// ── Khmer Translation Helpers ──
-// ── Khmer Translation Helpers ──
-function getKhmerBpLabel(cat?: string | null) {
-  const c = (cat || "").toLowerCase();
-
-  // 1. Ideal (< 120/80) - Dark Green
-  if (c.includes("ideal")) {
-    return { kh: "ល្អឥតខ្ចោះ", en: "Ideal", color: "text-emerald-700" };
-  }
-
-  // 2. Normal (120-129 / 80-84) - Light Green
-  if (c === "normal") {
-    return { kh: "ធម្មតា", en: "Normal", color: "text-teal-700" };
-  }
-
-  // 3. Normal Systolic (130-139 / 85-89) - Yellow
-  if (c.includes("normal_systolic") || c.includes("normal systolic")) {
-    return {
-      kh: "ធម្មតាកម្រិតខ្ពស់",
-      en: "Normal Systolic",
-      color: "text-yellow-700",
-    };
-  }
-
-  // 4. Mild Hypertension (140-159 / 90-99) - Orange
-  if (c.includes("mild") || c.includes("isolated")) {
-    return {
-      kh: "លើសសម្ពាធឈាមកម្រិតស្រាល",
-      en: "Mild Hypertension",
-      color: "text-orange-700",
-    };
-  }
-
-  // 5. Moderate Hypertension (160-180 / 100-109) - Rose
-  if (c.includes("moderate")) {
-    return {
-      kh: "លើសសម្ពាធឈាមកម្រិតមធ្យម",
-      en: "Moderate Hypertension",
-      color: "text-rose-700",
-    };
-  }
-
-  // 6. Severe Hypertension (> 180 / 109) - Red
-  if (c.includes("severe") || c.includes("crisis") || c.includes("emergency")) {
-    return {
-      kh: "លើសសម្ពាធឈាមកម្រិតធ្ងន់",
-      en: "Severe Hypertension",
-      color: "text-red-700",
-    };
-  }
-
-  // Fallback
-  return { kh: "បានវាស់រួច", en: "Recorded", color: "text-slate-700" };
-}
-
-function getKhmerGlucoseLabel(cat?: string | null) {
-  const c = (cat || "").toLowerCase();
-  if (c.includes("normal"))
-    return {
-      kh: "ជាតិស្ករធម្មតា",
-      en: "Normal Range",
-      color: "text-emerald-700",
-    };
-  if (c.includes("impaired") || c.includes("pre"))
-    return {
-      kh: "ប្រឈមទឹកនោមផ្អែម",
-      en: "Pre-diabetic",
-      color: "text-amber-700",
-    };
-  if (c.includes("diabet") || c.includes("elevated") || c.includes("suspect")) {
-    return {
-      kh: "ជាតិស្ករខ្ពស់",
-      en: "Diabetic / High",
-      color: "text-rose-700",
-    };
-  }
-  return { kh: "បានវាស់រួច", en: "Recorded", color: "text-slate-700" };
-}
-
-function getKhmerBmiLabel(bmi: number | null, cat?: string | null) {
-  const c = (cat || "").toLowerCase();
-  const val = bmi ?? 0;
-  if (c.includes("under") || (val > 0 && val < 18.5))
-    return { kh: "ស្គម", en: "Underweight", color: "text-amber-700" };
-  if (c.includes("over") || (val >= 23 && val < 25))
-    return { kh: "លើសទម្ងន់ស្រាល", en: "Overweight", color: "text-amber-700" };
-  if (c.includes("obese") || val >= 25)
-    return { kh: "លើសទម្ងន់ខ្លាំង", en: "Obese", color: "text-rose-700" };
-  return { kh: "ទម្ងន់សមស្រប", en: "Normal", color: "text-emerald-700" };
-}
-
-function getKhmerCvdLabel(band?: string | null) {
-  const b = (band || "<5%").toLowerCase();
-  if (b.includes("5_to_10"))
-    return {
-      kh: "ហានិភ័យស្រាល",
-      en: "Mild Risk (5-10%)",
-      color: "text-teal-700",
-    };
-  if (b.includes("10_to_20"))
-    return {
-      kh: "ហានិភ័យមធ្យម",
-      en: "Moderate Risk (10-20%)",
-      color: "text-amber-700",
-    };
-  if (b.includes("20_to_30"))
-    return {
-      kh: "ហានិភ័យខ្ពស់",
-      en: "High Risk (20-30%)",
-      color: "text-orange-700",
-    };
-  if (b.includes(">=30") || b.includes("very_high"))
-    return {
-      kh: "ហានិភ័យខ្ពស់ខ្លាំង",
-      en: "Very High Risk (≥30%)",
-      color: "text-rose-700",
-    };
-  return { kh: "ហានិភ័យទាប", en: "Low Risk (<5%)", color: "text-emerald-700" };
 }
 
 // Configurable screen exit timeout
@@ -210,12 +96,12 @@ export function ReceiptScreen() {
 
   const fallbackName = sessionStorage.getItem("userName") || "Walk-in Patient";
 
-  const handleExit = () => {
+  const handleExit = useCallback(() => {
     voiceGuide.stop();
     resetCheckup();
     sessionStorage.clear();
     navigate("/");
-  };
+  }, [navigate, resetCheckup]);
 
   useEffect(() => {
     if (record) return;
@@ -231,7 +117,10 @@ export function ReceiptScreen() {
         setLoading(true);
         let res: any;
         try {
-          res = await apiService(`/kch-api/api/v1/records/${recordId}`, "GET");
+          res = await apiService(
+            `/kch-api/api/v1/patient-records/${recordId}`,
+            "GET",
+          );
         } catch {
           res = await apiService(
             `/kch-api/api/v1/assessment/records/${recordId}`,
@@ -283,7 +172,7 @@ export function ReceiptScreen() {
     }, 1000);
 
     return () => clearInterval(interval);
-  }, []);
+  }, [handleExit]);
 
   const handlePrint = () => {
     isPrintingRef.current = true;
@@ -342,10 +231,12 @@ export function ReceiptScreen() {
     ? new Date(record.created_at).toLocaleDateString()
     : new Date().toLocaleDateString();
 
-  const bpStatus = getKhmerBpLabel(r.bp_category);
-  const glucoseStatus = getKhmerGlucoseLabel(r.glucose_category);
-  const bmiStatus = getKhmerBmiLabel(r.bmi, r.bmi_category);
-  const cvdStatus = getKhmerCvdLabel(r.cvd_risk_band);
+  const glucoseVal = v.fpg_mgdl ?? v.rpg_mgdl;
+  const hasGlucose = glucoseVal != null;
+  const bpTheme = getBpTheme(r.bp_category);
+  const glucoseTheme = getGlucoseTheme(r.glucose_category, hasGlucose);
+  const bmiTheme = getBmiTheme(r.bmi, r.bmi_category);
+  const cvdTheme = getCvdTheme(r.cvd_risk_band);
 
   return (
     <div className="w-full min-h-[100dvh] overflow-y-auto bg-slate-100 flex flex-col p-4 sm:p-6 pb-24 font-['Noto_Sans_Khmer',sans-serif] select-none print:p-0 print:bg-white print:block">
@@ -447,10 +338,10 @@ export function ReceiptScreen() {
               <span className="text-slate-500 font-sans">សន្ទស្សន៍ BMI:</span>
               <div className="text-right font-sans">
                 <span className="font-bold font-mono text-slate-800 mr-1.5">
-                  {r.bmi ? Number(r.bmi).toFixed(1) : "--"}
+                  {r.bmi != null ? Number(r.bmi).toFixed(1) : "--"}
                 </span>
-                <span className={`text-[11px] font-bold ${bmiStatus.color}`}>
-                  ({bmiStatus.kh})
+                <span className={`text-[11px] font-bold ${bmiTheme.textColor}`}>
+                  ({bmiTheme.khLabel})
                 </span>
               </div>
             </div>
@@ -479,8 +370,8 @@ export function ReceiptScreen() {
               <span className="text-slate-500 font-sans">
                 ស្ថានភាព (Status):
               </span>
-              <span className={`font-bold font-sans ${bpStatus.color}`}>
-                {bpStatus.kh} ({bpStatus.en})
+              <span className={`font-bold font-sans ${bpTheme.textColor}`}>
+                {bpTheme.khLabel} ({bpTheme.enLabel})
               </span>
             </div>
           </div>
@@ -493,13 +384,13 @@ export function ReceiptScreen() {
             <div className="flex justify-between">
               <span className="text-slate-500 font-sans">កម្រិតជាតិស្ករ:</span>
               <span className="font-bold text-teal-800 text-sm">
-                {v.fpg_mgdl ?? v.rpg_mgdl ?? "--"} mg/dL
+                {glucoseVal != null ? `${glucoseVal} mg/dL` : "--"}
               </span>
             </div>
             <div className="flex justify-between items-center">
               <span className="text-slate-500 font-sans">ចំណាត់ថ្នាក់:</span>
-              <span className={`font-bold font-sans ${glucoseStatus.color}`}>
-                {glucoseStatus.kh} ({glucoseStatus.en})
+              <span className={`font-bold font-sans ${glucoseTheme.textColor}`}>
+                {glucoseTheme.khLabel} ({glucoseTheme.enLabel})
               </span>
             </div>
           </div>
@@ -513,8 +404,8 @@ export function ReceiptScreen() {
               <span className="text-slate-500 font-sans">
                 កម្រិតហានិភ័យ ១០ឆ្នាំ:
               </span>
-              <span className={`font-bold font-sans ${cvdStatus.color}`}>
-                {cvdStatus.kh} ({cvdStatus.en})
+              <span className={`font-bold font-sans ${cvdTheme.textClass}`}>
+                {cvdTheme.khLabel} ({cvdTheme.enLabel})
               </span>
             </div>
           </div>
