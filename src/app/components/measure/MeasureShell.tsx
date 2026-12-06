@@ -22,21 +22,21 @@ export const MEASURE_STEPS: {
 }[] = [
   {
     path: "/instructions/1",
-    km: "កម្ពស់ & ទម្ងន់",
-    en: "Height & Weight",
-    keys: ["height", "weight"],
-  },
-  {
-    path: "/instructions/2",
-    km: "ចង្វាក់បេះដូង & SpO2",
-    en: "Heart rate & SpO2",
+    km: "ជាតិស្ករ & SpO2",
+    en: "Glucose & SpO2",
     keys: ["vitals"],
   },
   {
-    path: "/instructions/3",
+    path: "/instructions/2",
     km: "សម្ពាធឈាម",
     en: "Blood pressure",
     keys: ["bp"],
+  },
+  {
+    path: "/instructions/3",
+    km: "កម្ពស់ & ទម្ងន់",
+    en: "Height & Weight",
+    keys: ["height", "weight"],
   },
   // {
   //   path: "/instructions/review",
