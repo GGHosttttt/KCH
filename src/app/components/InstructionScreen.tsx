@@ -149,10 +149,11 @@ export function InstructionScreen() {
     );
 
     try {
-      const [hOk, wOk] = await Promise.all([
-        executeSingleScan("height"),
-        executeSingleScan("weight"),
-      ]);
+      // The ESP32 runs one scan at a time ("A scan is already running" -> 409),
+      // so run height first, then weight, instead of in parallel.
+      const hOk = await executeSingleScan("height");
+      if (!alive.current) return;
+      const wOk = await executeSingleScan("weight");
 
       if (!alive.current) return;
 

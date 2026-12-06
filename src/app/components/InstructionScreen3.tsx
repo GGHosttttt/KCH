@@ -131,6 +131,9 @@ export function InstructionScreen3() {
       if (r.ok && r.json?.result) {
         const resObj = r.json.result;
         const nextSpo2 = resObj.spo2_percent ?? resObj.spo2;
+        // The vitals scan also measures heart rate; keep it for the report.
+        const nextHr = resObj.heart_rate_bpm ?? resObj.heartRate;
+        if (typeof nextHr === "number") updateVitals({ heart_rate_bpm: nextHr });
         const nextGlucose =
           resObj.glucose_mgdl ??
           resObj.glucose ??
