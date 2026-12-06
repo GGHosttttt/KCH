@@ -391,15 +391,15 @@ export function InstructionScreen() {
           </div>
 
           <h3 className="font-['Moul'] text-2xl sm:text-3xl text-teal-900 mb-1.5 z-10 leading-relaxed">
-            ១. ដាក់ចុងម្រាមដៃ
+            ១. សូមបញ្ចូលតម្លៃ
           </h3>
-          <p className="text-lg sm:text-xl text-blue-700 font-bold mb-1 z-10">
+          {/* <p className="text-lg sm:text-xl text-blue-700 font-bold mb-1 z-10">
             លើឧបករណ៍វាស់ជាតិស្ករ និង SpO2 (មិនចាក់ម្ជុល)
           </p>
           <p className="text-sm text-slate-500 mb-4 z-10">
             Place fingertip gently on the optical sensor — No needles (
             {GLUCOSE_DURATION_SEC}s window)
-          </p>
+          </p> */}
 
           {/* Start / Stop / Skip Controls */}
           <div className="flex items-center gap-2.5 w-full z-10">
